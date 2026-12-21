@@ -40,10 +40,10 @@ export function AdminLoginModal({
     let active = true;
     fetch('/api/admin/status')
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { configured?: boolean } | null) => {
+      .then((data: { configured?: boolean; runtime?: string } | null) => {
         if (!active || !data) return;
         setServerConfigured(Boolean(data.configured));
-        setSetupMode(!data.configured);
+        setSetupMode(!data.configured && data.runtime !== 'vercel');
       })
       .catch(() => {
         // Static hosting fallback (e.g., Vercel static build)
