@@ -1,0 +1,6 @@
+{
+  "name": "Robert's Grill — Delivery & Cardápio Digital",
+  "description": "Peça espetinhos na brasa, a tradicional Alcatrina, lanches artesanais, pratos e porções do Robert's Grill em Cacoal - RO. Entrega rápida e pedido direto pelo WhatsApp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

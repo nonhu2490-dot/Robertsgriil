@@ -1,0 +1,202 @@
+{
+  "entities": {
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Global configuration for Robert's Grill restaurant storefront and WhatsApp checkout.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "altName": { "type": "string", "maxLength": 80 },
+        "address": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "phoneDisplay": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "whatsappNumber": { "type": "string", "pattern": "^[0-9]{10,15}$", "maxLength": 15 },
+        "openTime": { "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$", "maxLength": 5 },
+        "closeTime": { "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$", "maxLength": 5 },
+        "closedDays": { "type": "array", "description": "Days of week closed (0=Sunday..6=Saturday)" },
+        "minOrder": { "type": "number" },
+        "deliveryTimeMin": { "type": "number" },
+        "deliveryTimeMax": { "type": "number" },
+        "paymentMethods": { "type": "array", "description": "Accepted payment method labels" },
+        "instagramUrl": { "type": "string", "maxLength": 300 },
+        "facebookUrl": { "type": "string", "maxLength": 300 },
+        "whatsappHeaderMessage": { "type": "string", "maxLength": 300 },
+        "whatsappFooterMessage": { "type": "string", "maxLength": 300 },
+        "heroTitle": { "type": "string", "maxLength": 120 },
+        "heroSubtitle": { "type": "string", "maxLength": 240 },
+        "heroPrice": { "type": "number" },
+        "heroBannerUrl": { "type": "string", "maxLength": 500 },
+        "logoUrl": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name",
+        "address",
+        "phoneDisplay",
+        "whatsappNumber",
+        "openTime",
+        "closeTime",
+        "minOrder",
+        "deliveryTimeMin",
+        "deliveryTimeMax",
+        "paymentMethods",
+        "updatedAt"
+      ]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Menu category displayed on storefront and admin catalog.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "slug": { "type": "string", "pattern": "^[a-z0-9\\-]+$", "maxLength": 80 },
+        "order": { "type": "number" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "slug", "order", "active", "updatedAt"]
+    },
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "Individual food or drink product with customization options.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "categoryId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 360 },
+        "price": { "type": "number" },
+        "originalPrice": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "available": { "type": "boolean" },
+        "featured": { "type": "boolean" },
+        "popularLabel": { "type": "string", "maxLength": 40 },
+        "order": { "type": "number" },
+        "optionGroups": { "type": "array", "description": "Bounded list of customization groups" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "categoryId", "name", "description", "price", "available", "featured", "order", "updatedAt"]
+    },
+    "Neighborhood": {
+      "title": "Neighborhood",
+      "description": "Cacoal neighborhood and editable delivery fee.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "fee": { "type": "number" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "fee", "active", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer delivery order or POS counter sale containing customer contact details (PII).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "pattern": "^[A-Z0-9\\-]+$", "maxLength": 24 },
+        "source": { "type": "string", "enum": ["delivery", "pdv"] },
+        "status": { "type": "string", "enum": ["recebido", "preparando", "saiu_entrega", "entregue", "cancelado"] },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "customerPhone": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 240 },
+        "neighborhoodId": { "type": "string", "maxLength": 128 },
+        "neighborhoodName": { "type": "string", "maxLength": 100 },
+        "deliveryFee": { "type": "number" },
+        "discount": { "type": "number" },
+        "subtotal": { "type": "number" },
+        "total": { "type": "number" },
+        "paymentMethod": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "changeFor": { "type": "string", "maxLength": 30 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "items": { "type": "array", "description": "Bounded order line items (<= 40)" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "code",
+        "source",
+        "status",
+        "customerName",
+        "neighborhoodName",
+        "deliveryFee",
+        "discount",
+        "subtotal",
+        "total",
+        "paymentMethod",
+        "items",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CashClosing": {
+      "title": "CashClosing",
+      "description": "POS shift/daily cash register closing record.",
+      "type": "object",
+      "properties": {
+        "dateLabel": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "openingAmount": { "type": "number" },
+        "totalSales": { "type": "number" },
+        "cashTotal": { "type": "number" },
+        "pixTotal": { "type": "number" },
+        "cardTotal": { "type": "number" },
+        "ordersCount": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "closedByUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "dateLabel",
+        "openingAmount",
+        "totalSales",
+        "cashTotal",
+        "pixTotal",
+        "cardTotal",
+        "ordersCount",
+        "closedByUid",
+        "createdAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Server-managed whitelist document authorizing Firebase Auth UIDs as admins.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin"] }
+      },
+      "required": ["role"]
+    }
+  },
+  "firestore": {
+    "/storeSettings/{settingsId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Store metadata, schedule, payment methods, hero banner, and WhatsApp templates."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Ordered menu categories."
+    },
+    "/menuItems/{itemId}": {
+      "schema": { "$ref": "#/entities/MenuItem" },
+      "description": "Menu products with pricing, images, and customization groups."
+    },
+    "/neighborhoods/{neighborhoodId}": {
+      "schema": { "$ref": "#/entities/Neighborhood" },
+      "description": "Pre-registered Cacoal neighborhoods with configurable delivery fees."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer delivery and POS orders (PII restricted to admin reads)."
+    },
+    "/cashClosings/{closingId}": {
+      "schema": { "$ref": "#/entities/CashClosing" },
+      "description": "Daily POS cash register closing summaries (admin only)."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin role grant records."
+    }
+  }
+}

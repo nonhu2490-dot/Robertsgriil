@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="38%" r="70%">
+      <stop offset="0%" stop-color="#2a1111" />
+      <stop offset="55%" stop-color="#140c0c" />
+      <stop offset="100%" stop-color="#0b0808" />
+    </radialGradient>
+    <linearGradient id="crimson" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#dc2626" />
+      <stop offset="55%" stop-color="#991b1b" />
+      <stop offset="100%" stop-color="#7f1d1d" />
+    </linearGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#facc15" />
+      <stop offset="50%" stop-color="#eab308" />
+      <stop offset="100%" stop-color="#ca8a04" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="url(#bg)" />
+  <rect x="24" y="24" width="464" height="464" rx="76" fill="none" stroke="url(#gold)" stroke-width="5" opacity="0.65" />
+  <path d="M256 64 C272 94, 294 108, 286 136 C281 154, 267 163, 256 168 C245 163, 231 154, 226 136 C218 108, 240 94, 256 64 Z" fill="url(#gold)" />
+  <path d="M256 88 C264 105, 276 116, 272 132 C269 143, 262 149, 256 152 C250 149, 243 143, 240 132 C236 116, 248 105, 256 88 Z" fill="#fef08a" />
+  <text x="256" y="346" text-anchor="middle" font-family="Arial Black, Impact, sans-serif" font-weight="900" font-size="250" fill="url(#crimson)" stroke="#facc15" stroke-width="7" paint-order="stroke fill">R</text>
+  <text x="256" y="424" text-anchor="middle" font-family="Arial, sans-serif" font-weight="800" font-size="38" letter-spacing="6" fill="#fef3c7">ROBERT&apos;S GRILL</text>
+  <rect x="128" y="442" width="256" height="4" rx="2" fill="url(#gold)" opacity="0.85" />
+</svg>

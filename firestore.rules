@@ -1,0 +1,276 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (
+          request.auth.token.email_verified == true &&
+          request.auth.token.email == 'nonhu2490@gmail.com'
+        ) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    // Validation Blueprint: StoreSettings
+    function isValidStoreSettings(data) {
+      return data.keys().hasAll([
+          'name', 'address', 'phoneDisplay', 'whatsappNumber',
+          'openTime', 'closeTime', 'minOrder', 'deliveryTimeMin',
+          'deliveryTimeMax', 'paymentMethods', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'altName', 'address', 'phoneDisplay', 'whatsappNumber',
+          'openTime', 'closeTime', 'closedDays', 'minOrder', 'deliveryTimeMin',
+          'deliveryTimeMax', 'paymentMethods', 'instagramUrl', 'facebookUrl',
+          'whatsappHeaderMessage', 'whatsappFooterMessage',
+          'heroTitle', 'heroSubtitle', 'heroPrice', 'heroBannerUrl', 'logoUrl',
+          'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        isOptionalString(data, 'altName', 80) &&
+        data.address is string && data.address.size() >= 1 && data.address.size() <= 200 &&
+        data.phoneDisplay is string && data.phoneDisplay.size() >= 1 && data.phoneDisplay.size() <= 30 &&
+        data.whatsappNumber is string && data.whatsappNumber.size() >= 10 && data.whatsappNumber.size() <= 15 &&
+        data.whatsappNumber.matches('^[0-9]{10,15}$') &&
+        data.openTime is string && data.openTime.size() == 5 && data.openTime.matches('^[0-2][0-9]:[0-5][0-9]$') &&
+        data.closeTime is string && data.closeTime.size() == 5 && data.closeTime.matches('^[0-2][0-9]:[0-5][0-9]$') &&
+        (!('closedDays' in data) || (data.closedDays is list && data.closedDays.size() <= 7 && (data.closedDays.size() == 0 || data.closedDays[0] is number))) &&
+        data.minOrder is number && data.minOrder >= 0 && data.minOrder <= 1000 &&
+        data.deliveryTimeMin is number && data.deliveryTimeMin >= 1 && data.deliveryTimeMin <= 180 &&
+        data.deliveryTimeMax is number && data.deliveryTimeMax >= data.deliveryTimeMin && data.deliveryTimeMax <= 240 &&
+        data.paymentMethods is list && data.paymentMethods.size() >= 1 && data.paymentMethods.size() <= 10 &&
+        data.paymentMethods[0] is string &&
+        isOptionalString(data, 'instagramUrl', 300) &&
+        isOptionalString(data, 'facebookUrl', 300) &&
+        isOptionalString(data, 'whatsappHeaderMessage', 300) &&
+        isOptionalString(data, 'whatsappFooterMessage', 300) &&
+        isOptionalString(data, 'heroTitle', 120) &&
+        isOptionalString(data, 'heroSubtitle', 240) &&
+        isOptionalNumber(data, 'heroPrice', 0, 10000) &&
+        isOptionalString(data, 'heroBannerUrl', 500) &&
+        isOptionalString(data, 'logoUrl', 500) &&
+        data.updatedAt == request.time;
+    }
+
+    // Validation Blueprint: Category
+    function isValidCategory(data) {
+      return data.keys().hasAll(['id', 'name', 'slug', 'order', 'active', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'slug', 'order', 'active', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 80 &&
+        data.slug.matches('^[a-z0-9\\-]+$') &&
+        data.order is number && data.order >= 0 && data.order <= 1000 &&
+        data.active is bool &&
+        data.updatedAt == request.time;
+    }
+
+    // Validation Blueprint: MenuItem
+    function isValidMenuItem(data) {
+      return data.keys().hasAll(['id', 'categoryId', 'name', 'description', 'price', 'available', 'featured', 'order', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'categoryId', 'name', 'description', 'price', 'originalPrice',
+          'imageUrl', 'available', 'featured', 'popularLabel', 'order',
+          'optionGroups', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.categoryId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.description is string && data.description.size() <= 360 &&
+        data.price is number && data.price >= 0 && data.price <= 10000 &&
+        isOptionalNumber(data, 'originalPrice', 0, 10000) &&
+        isOptionalString(data, 'imageUrl', 500) &&
+        data.available is bool &&
+        data.featured is bool &&
+        isOptionalString(data, 'popularLabel', 40) &&
+        data.order is number && data.order >= 0 && data.order <= 10000 &&
+        (!('optionGroups' in data) || (
+          data.optionGroups is list && data.optionGroups.size() <= 6 &&
+          (data.optionGroups.size() == 0 || data.optionGroups[0] is map)
+        )) &&
+        data.updatedAt == request.time;
+    }
+
+    // Validation Blueprint: Neighborhood
+    function isValidNeighborhood(data) {
+      return data.keys().hasAll(['id', 'name', 'fee', 'active', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'fee', 'active', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.fee is number && data.fee >= 0 && data.fee <= 500 &&
+        data.active is bool &&
+        data.updatedAt == request.time;
+    }
+
+    // Validation Blueprint: Order
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'code', 'source', 'status', 'customerName', 'neighborhoodName',
+          'deliveryFee', 'discount', 'subtotal', 'total', 'paymentMethod',
+          'items', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'source', 'status', 'customerName', 'customerPhone',
+          'address', 'neighborhoodId', 'neighborhoodName', 'deliveryFee',
+          'discount', 'subtotal', 'total', 'paymentMethod', 'changeFor',
+          'notes', 'items', 'createdAt', 'updatedAt'
+        ]) &&
+        data.code is string && data.code.size() >= 3 && data.code.size() <= 24 &&
+        data.code.matches('^[A-Z0-9\\-]+$') &&
+        data.source in ['delivery', 'pdv'] &&
+        data.status in ['recebido', 'preparando', 'saiu_entrega', 'entregue', 'cancelado'] &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
+        isOptionalString(data, 'customerPhone', 30) &&
+        isOptionalString(data, 'address', 240) &&
+        isOptionalString(data, 'neighborhoodId', 128) &&
+        data.neighborhoodName is string && data.neighborhoodName.size() >= 1 && data.neighborhoodName.size() <= 100 &&
+        data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 500 &&
+        data.discount is number && data.discount >= 0 && data.discount <= 5000 &&
+        data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 50000 &&
+        data.total is number && data.total >= 0 && data.total <= 50500 &&
+        math.abs(data.total - (data.subtotal + data.deliveryFee - data.discount)) <= 0.05 &&
+        data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 60 &&
+        isOptionalString(data, 'changeFor', 30) &&
+        isOptionalString(data, 'notes', 400) &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 40 &&
+        data.items[0] is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    // Validation Blueprint: CashClosing
+    function isValidCashClosing(data) {
+      return data.keys().hasAll([
+          'dateLabel', 'openingAmount', 'totalSales', 'cashTotal',
+          'pixTotal', 'cardTotal', 'ordersCount', 'closedByUid', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'dateLabel', 'openingAmount', 'totalSales', 'cashTotal',
+          'pixTotal', 'cardTotal', 'ordersCount', 'notes', 'closedByUid', 'createdAt'
+        ]) &&
+        data.dateLabel is string && data.dateLabel.size() >= 1 && data.dateLabel.size() <= 30 &&
+        data.openingAmount is number && data.openingAmount >= 0 && data.openingAmount <= 100000 &&
+        data.totalSales is number && data.totalSales >= 0 && data.totalSales <= 500000 &&
+        data.cashTotal is number && data.cashTotal >= 0 && data.cashTotal <= 500000 &&
+        data.pixTotal is number && data.pixTotal >= 0 && data.pixTotal <= 500000 &&
+        data.cardTotal is number && data.cardTotal >= 0 && data.cardTotal <= 500000 &&
+        data.ordersCount is number && data.ordersCount >= 0 && data.ordersCount <= 10000 &&
+        isOptionalString(data, 'notes', 400) &&
+        isValidId(data.closedByUid) &&
+        data.closedByUid == request.auth.uid &&
+        data.createdAt == request.time;
+    }
+
+    // Admin whitelist collection (read self or admin, no client writes)
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    // Public catalog: Store settings
+    match /storeSettings/{settingsId} {
+      allow get: if isValidId(settingsId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(settingsId) && isValidStoreSettings(incoming());
+      allow update: if isAdmin() && isValidId(settingsId) && isValidStoreSettings(incoming());
+      allow delete: if false;
+    }
+
+    // Public catalog: Categories
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(categoryId) && incoming().id == categoryId && isValidCategory(incoming());
+      allow update: if isAdmin() && isValidId(categoryId) && isValidCategory(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'slug', 'order', 'active', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(categoryId);
+    }
+
+    // Public catalog: Menu items
+    match /menuItems/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(itemId) && incoming().id == itemId && isValidMenuItem(incoming());
+      allow update: if isAdmin() && isValidId(itemId) && isValidMenuItem(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'categoryId', 'name', 'description', 'price', 'originalPrice',
+          'imageUrl', 'available', 'featured', 'popularLabel', 'order',
+          'optionGroups', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // Public catalog: Neighborhoods & delivery fees
+    match /neighborhoods/{neighborhoodId} {
+      allow get: if isValidId(neighborhoodId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(neighborhoodId) && incoming().id == neighborhoodId && isValidNeighborhood(incoming());
+      allow update: if isAdmin() && isValidId(neighborhoodId) && isValidNeighborhood(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'fee', 'active', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(neighborhoodId);
+    }
+
+    // PII-isolated Orders (guest delivery create allowed; reads/updates/deletes admin only)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(orderId) &&
+        isValidOrder(incoming()) &&
+        incoming().createdAt == request.time &&
+        (
+          (incoming().source == 'delivery' && incoming().status == 'recebido' && incoming().discount == 0) ||
+          (isAdmin() && incoming().source == 'pdv')
+        );
+      allow update: if isAdmin() && isValidId(orderId) && isValidOrder(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().source == existing().source &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // POS Cash register closings (admin only)
+    match /cashClosings/{closingId} {
+      allow get: if isValidId(closingId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(closingId) && isValidCashClosing(incoming());
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(closingId);
+    }
+  }
+}
