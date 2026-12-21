@@ -1,5 +1,5 @@
 import type { ServerResponse } from 'http';
-import { isEnvConfigured, sendJson, type VercelRequest } from './_auth.js';
+import { getAdminCredentials, sendJson, type VercelRequest } from './_auth.js';
 
 export default function handler(req: VercelRequest, res: ServerResponse) {
   if (req.method !== 'GET') {
@@ -7,10 +7,15 @@ export default function handler(req: VercelRequest, res: ServerResponse) {
     return;
   }
 
-  const configured = isEnvConfigured();
+  const creds = getAdminCredentials();
+  const configured = creds.password.length > 0;
+
   sendJson(res, 200, {
     configured,
+    hasEmail: creds.email.length > 0,
+    hasPassword: configured,
     source: configured ? 'env' : 'none',
     runtime: 'vercel',
+    vercelEnv: process.env.VERCEL_ENV || null,
   });
 }

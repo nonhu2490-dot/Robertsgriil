@@ -129,21 +129,27 @@ export function AdminLoginModal({
         return;
       }
 
-      // 1. Try Firebase Auth Email/Password first (full cloud sync on Vercel & preview)
+      // 1. If server/Vercel env credentials are already configured, authenticate directly (zero Firebase error noise)
+      if (serverConfigured === true) {
+        const ok = await authenticateViaServer(cleanEmail, password);
+        if (ok) return;
+        return;
+      }
+
+      // 2. Otherwise try Firebase Auth Email/Password (works if enabled in Firebase Console)
       try {
         await signInWithEmailAndPassword(auth, cleanEmail, password);
         onFirebaseSuccess();
         return;
       } catch (fbErr) {
         const code = (fbErr as { code?: string })?.code || '';
-        // If Email/Password isn't turned on yet in Firebase Console, fall back cleanly to server auth
         if (code === 'auth/operation-not-allowed') {
           try {
             await authenticateViaServer(cleanEmail, password);
             return;
           } catch {
             setError(
-              'Ative o login E-mail/Senha no Console do Firebase ou entre usando o botão Google acima.'
+              'Confirme ADMIN_EMAIL e ADMIN_PASSWORD na Vercel e clique em Redeploy, ou use o botão Google acima.'
             );
             return;
           }
@@ -153,11 +159,6 @@ export function AdminLoginModal({
           code === 'auth/user-not-found' ||
           code === 'auth/wrong-password'
         ) {
-          // Also allow server-configured credentials if different from Firebase Auth
-          if (serverConfigured) {
-            const ok = await authenticateViaServer(cleanEmail, password);
-            if (ok) return;
-          }
           setError('E-mail ou senha incorretos.');
           return;
         }

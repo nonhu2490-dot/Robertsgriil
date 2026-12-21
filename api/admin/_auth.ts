@@ -75,8 +75,28 @@ export function verifyEnvPassword(providedPassword: string, expectedPassword: st
   return crypto.timingSafeEqual(providedHash, expectedHash);
 }
 
+export function cleanEnvValue(value: string | undefined): string {
+  if (!value) return '';
+  const trimmed = value.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+export function getAdminCredentials(): { email: string; password: string } {
+  return {
+    email: cleanEnvValue(process.env.ADMIN_EMAIL).toLowerCase(),
+    password: cleanEnvValue(process.env.ADMIN_PASSWORD),
+  };
+}
+
 export function isEnvConfigured(): boolean {
-  return Boolean(process.env.ADMIN_PASSWORD && process.env.ADMIN_PASSWORD.trim().length > 0);
+  return getAdminCredentials().password.length > 0;
 }
 
 export function signSessionToken(email: string): string {

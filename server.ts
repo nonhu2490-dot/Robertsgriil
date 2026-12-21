@@ -58,8 +58,21 @@ function safeEqualText(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function cleanEnvValue(value: string | undefined): string {
+  if (!value) return '';
+  const trimmed = value.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 function isEnvConfigured(): boolean {
-  return Boolean(process.env.ADMIN_PASSWORD && process.env.ADMIN_PASSWORD.trim().length > 0);
+  return cleanEnvValue(process.env.ADMIN_PASSWORD).length > 0;
 }
 
 function getAuthStatus(): { configured: boolean; source: 'env' | 'claimed' | 'none' } {
@@ -211,8 +224,8 @@ async function startServer() {
     let valid = false;
 
     if (isEnvConfigured()) {
-      const envPassword = (process.env.ADMIN_PASSWORD || '').trim();
-      const envEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+      const envPassword = cleanEnvValue(process.env.ADMIN_PASSWORD);
+      const envEmail = cleanEnvValue(process.env.ADMIN_EMAIL).toLowerCase();
       const emailOk = !envEmail || safeEqualText(email, envEmail);
       const salt = crypto.randomBytes(16).toString('hex');
       const expected = hashPasswordScrypt(envPassword, salt);

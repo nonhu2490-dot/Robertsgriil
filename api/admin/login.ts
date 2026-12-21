@@ -1,6 +1,6 @@
 import type { ServerResponse } from 'http';
 import {
-  isEnvConfigured,
+  getAdminCredentials,
   isValidEmail,
   readJsonBody,
   safeEqualText,
@@ -16,11 +16,14 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     return;
   }
 
-  if (!isEnvConfigured()) {
+  const creds = getAdminCredentials();
+  if (!creds.password) {
+    const envLabel = process.env.VERCEL_ENV || 'Production';
     sendJson(res, 409, {
       code: 'ENV_REQUIRED',
-      error:
-        'Configure ADMIN_EMAIL e ADMIN_PASSWORD nas variáveis de ambiente da Vercel (ou ative E-mail/Senha no Firebase) para liberar o login.',
+      hasEmail: creds.email.length > 0,
+      hasPassword: false,
+      error: `As variáveis ADMIN_EMAIL e ADMIN_PASSWORD ainda não apareceram neste deploy (${envLabel}). Confirme que estão marcadas em "Production" na Vercel e clique em Deployments → ⋮ → Redeploy.`,
     });
     return;
   }
@@ -34,11 +37,8 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     return;
   }
 
-  const expectedEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
-  const expectedPassword = (process.env.ADMIN_PASSWORD || '').trim();
-
-  const emailOk = !expectedEmail || safeEqualText(email, expectedEmail);
-  const passwordOk = verifyEnvPassword(password, expectedPassword);
+  const emailOk = !creds.email || safeEqualText(email, creds.email);
+  const passwordOk = verifyEnvPassword(password, creds.password);
 
   if (!emailOk || !passwordOk) {
     sendJson(res, 401, { error: 'E-mail ou senha incorretos.' });
