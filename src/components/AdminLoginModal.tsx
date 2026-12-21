@@ -33,21 +33,25 @@ export function AdminLoginModal({
   const [error, setError] = useState('');
   const [setupMode, setSetupMode] = useState(false);
   const [serverConfigured, setServerConfigured] = useState<boolean | null>(null);
+  const [serverRuntime, setServerRuntime] = useState<'vercel' | 'node' | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setError('');
     let active = true;
-    fetch('/api/admin/status')
+    fetch('/api/admin/status', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { configured?: boolean; runtime?: string } | null) => {
         if (!active || !data) return;
+        const runtime = data.runtime === 'vercel' ? 'vercel' : 'node';
+        setServerRuntime(runtime);
         setServerConfigured(Boolean(data.configured));
-        setSetupMode(!data.configured && data.runtime !== 'vercel');
+        setSetupMode(!data.configured && runtime !== 'vercel');
       })
       .catch(() => {
         // Static hosting fallback (e.g., Vercel static build)
         if (active) {
+          setServerRuntime(null);
           setServerConfigured(null);
           setSetupMode(false);
         }
@@ -129,10 +133,9 @@ export function AdminLoginModal({
         return;
       }
 
-      // 1. If server/Vercel env credentials are already configured, authenticate directly (zero Firebase error noise)
-      if (serverConfigured === true) {
-        const ok = await authenticateViaServer(cleanEmail, password);
-        if (ok) return;
+      // 1. If server/Vercel env credentials are configured or running on Vercel serverless API, authenticate directly (zero Firebase error noise)
+      if (serverConfigured === true || serverRuntime === 'vercel') {
+        await authenticateViaServer(cleanEmail, password);
         return;
       }
 
