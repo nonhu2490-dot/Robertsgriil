@@ -19,10 +19,12 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
   const creds = getAdminCredentials();
   if (!creds.password) {
     const envLabel = process.env.VERCEL_ENV || 'production';
+    const hostHeader = req.headers.host;
+    const hostLabel = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader || 'este projeto';
     const hasEmail = creds.email.length > 0;
     const message = hasEmail
-      ? `ADMIN_EMAIL foi encontrado, mas ADMIN_PASSWORD não apareceu neste deploy (${envLabel}). Confira o nome exato ADMIN_PASSWORD e clique em Redeploy na Vercel.`
-      : `As variáveis ADMIN_EMAIL e ADMIN_PASSWORD ainda não apareceram neste deploy (${envLabel}). Confira os nomes exatos em "${envLabel === 'preview' ? 'Preview' : 'Production'}" na Vercel e clique em Deployments → ⋮ → Redeploy.`;
+      ? `ADMIN_EMAIL foi encontrado em ${hostLabel}, mas ADMIN_PASSWORD não apareceu (${envLabel}). Confira o nome exato ADMIN_PASSWORD e faça Redeploy.`
+      : `ADMIN_EMAIL e ADMIN_PASSWORD ainda não chegaram ao projeto de ${hostLabel} (${envLabel}). Confira se as variáveis estão neste mesmo projeto na Vercel com os nomes exatos ADMIN_EMAIL e ADMIN_PASSWORD e clique em Redeploy.`;
     sendJson(res, 409, {
       code: 'ENV_REQUIRED',
       hasEmail,

@@ -20,6 +20,14 @@ export function sendJson(res: ServerResponse, status: number, payload: unknown):
 }
 
 export async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>> {
+  if (Buffer.isBuffer(req.body)) {
+    try {
+      const parsed = JSON.parse(req.body.toString('utf8'));
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }
   if (req.body && typeof req.body === 'object') {
     return req.body as Record<string, unknown>;
   }

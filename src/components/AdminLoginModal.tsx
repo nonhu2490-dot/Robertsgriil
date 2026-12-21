@@ -33,7 +33,6 @@ export function AdminLoginModal({
   const [error, setError] = useState('');
   const [setupMode, setSetupMode] = useState(false);
   const [serverConfigured, setServerConfigured] = useState<boolean | null>(null);
-  const [serverRuntime, setServerRuntime] = useState<'vercel' | 'node' | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -44,14 +43,12 @@ export function AdminLoginModal({
       .then((data: { configured?: boolean; runtime?: string } | null) => {
         if (!active || !data) return;
         const runtime = data.runtime === 'vercel' ? 'vercel' : 'node';
-        setServerRuntime(runtime);
         setServerConfigured(Boolean(data.configured));
         setSetupMode(!data.configured && runtime !== 'vercel');
       })
       .catch(() => {
         // Static hosting fallback (e.g., Vercel static build)
         if (active) {
-          setServerRuntime(null);
           setServerConfigured(null);
           setSetupMode(false);
         }
@@ -73,6 +70,10 @@ export function AdminLoginModal({
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/popup-closed-by-user') {
         setError('Login cancelado.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setError(
+          `Domínio (${window.location.hostname}) ainda não autorizado no Firebase. Adicione-o em Authentication → Configurações → Domínios autorizados.`
+        );
       } else {
         setError('Não foi possível entrar com Google. Verifique se pop-ups estão liberados.');
       }
@@ -133,8 +134,8 @@ export function AdminLoginModal({
         return;
       }
 
-      // 1. If server/Vercel env credentials are configured or running on Vercel serverless API, authenticate directly (zero Firebase error noise)
-      if (serverConfigured === true || serverRuntime === 'vercel') {
+      // 1. If server/Vercel env credentials are configured, authenticate directly (zero Firebase error noise)
+      if (serverConfigured === true) {
         await authenticateViaServer(cleanEmail, password);
         return;
       }
@@ -163,6 +164,10 @@ export function AdminLoginModal({
           code === 'auth/wrong-password'
         ) {
           setError('E-mail ou senha incorretos.');
+          return;
+        }
+        if (code === 'auth/too-many-requests') {
+          setError('Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.');
           return;
         }
         setError('Não foi possível entrar agora. Tente novamente.');
@@ -287,18 +292,18 @@ export function AdminLoginModal({
           </button>
         </form>
 
-        {setupMode && (
+        {(setupMode || serverConfigured === false) && (
           <p className="mt-4 text-[11px] text-[#9c8f85] leading-relaxed text-center">
-            Para sincronizar pedidos na nuvem em qualquer dispositivo (inclusive na Vercel), você também pode{' '}
+            Ou{' '}
             <a
               href={FIREBASE_PROVIDERS_URL}
               target="_blank"
               rel="noopener noreferrer"
               className="text-[#eab308] hover:underline inline-flex items-center gap-0.5"
             >
-              ativar E-mail/Senha no Firebase <ExternalLink className="w-3 h-3" />
-            </a>
-            .
+              ative E-mail/Senha no Firebase <ExternalLink className="w-3 h-3" />
+            </a>{' '}
+            para entrar sem variáveis na Vercel.
           </p>
         )}
       </div>
