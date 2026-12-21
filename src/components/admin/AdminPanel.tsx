@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   collection,
@@ -10,15 +10,18 @@ import {
 } from 'firebase/firestore';
 import {
   BarChart3,
+  Bell,
   Calculator,
   ClipboardList,
   ExternalLink,
   LayoutDashboard,
   LogOut,
   MapPin,
+  Printer,
   Settings,
   Store,
   UtensilsCrossed,
+  X,
 } from 'lucide-react';
 import {
   auth,
@@ -38,6 +41,8 @@ import type {
   ServerAdminSession,
   StoreSettings,
 } from '../../types';
+import { formatBRL } from '../../utils/format';
+import { playOrderBell, unlockOrderSound } from '../../utils/sound';
 import { BrandLogo } from '../BrandLogo';
 import { AdminDashboard } from './AdminDashboard';
 import { AdminMenu } from './AdminMenu';
@@ -46,6 +51,7 @@ import { AdminOrders } from './AdminOrders';
 import { AdminPOS } from './AdminPOS';
 import { AdminReports } from './AdminReports';
 import { AdminSettings } from './AdminSettings';
+import { ThermalReceipt } from './ThermalReceipt';
 
 interface AdminPanelProps {
   firebaseUser: User | null;
@@ -81,6 +87,8 @@ const NAV_ITEMS: { id: AdminTab; label: string; icon: typeof LayoutDashboard }[]
 
 const FIREBASE_PROVIDERS_URL = `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`;
 
+const SOUND_STORAGE_KEY = 'roberts_grill_order_sound_v1';
+
 export function AdminPanel({
   firebaseUser,
   serverSession,
@@ -105,6 +113,51 @@ export function AdminPanel({
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [orders, setOrders] = useState<Order[]>([]);
   const [cloudNotice, setCloudNotice] = useState('');
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(SOUND_STORAGE_KEY);
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [newOrderAlert, setNewOrderAlert] = useState<Order | null>(null);
+  const [unseenOrdersCount, setUnseenOrdersCount] = useState(0);
+  const [printingOrder, setPrintingOrder] = useState<Order | null>(null);
+
+  const soundEnabledRef = useRef(soundEnabled);
+  const activeTabRef = useRef(activeTab);
+  const initialOrdersLoadedRef = useRef(false);
+  const seenOrderIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+    try {
+      localStorage.setItem(SOUND_STORAGE_KEY, soundEnabled ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [soundEnabled]);
+
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+    if (activeTab === 'orders') {
+      setUnseenOrdersCount(0);
+    }
+  }, [activeTab]);
+
+  // Unlock Web Audio API on first user gesture inside the admin panel
+  useEffect(() => {
+    const unlock = () => {
+      unlockOrderSound();
+    };
+    window.addEventListener('pointerdown', unlock, { once: true });
+    window.addEventListener('keydown', unlock, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
 
   const canWriteCloud = Boolean(firebaseUser);
   const displayEmail = firebaseUser?.email || serverSession?.email || 'Administrador';
@@ -113,6 +166,9 @@ export function AdminPanel({
     if (!firebaseUser) {
       return;
     }
+
+    initialOrdersLoadedRef.current = false;
+    seenOrderIdsRef.current = new Set();
 
     const ordersPath = 'orders';
     const q = query(
@@ -136,6 +192,36 @@ export function AdminPanel({
             updatedAt: updatedTs && typeof updatedTs.toDate === 'function' ? updatedTs.toDate() : null,
           };
         });
+
+        if (!initialOrdersLoadedRef.current) {
+          seenOrderIdsRef.current = new Set(parsed.map((o) => o.id));
+          initialOrdersLoadedRef.current = true;
+        } else {
+          const incoming = parsed.filter(
+            (o) => !seenOrderIdsRef.current.has(o.id) && o.source === 'delivery'
+          );
+          for (const o of parsed) {
+            seenOrderIdsRef.current.add(o.id);
+          }
+          if (incoming.length > 0) {
+            const latest = incoming[0];
+            setNewOrderAlert(latest);
+            if (activeTabRef.current !== 'orders') {
+              setUnseenOrdersCount((c) => c + incoming.length);
+            }
+            if (soundEnabledRef.current) {
+              playOrderBell();
+            }
+            if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+              try {
+                navigator.vibrate([250, 120, 250]);
+              } catch {
+                // ignore vibration restriction
+              }
+            }
+          }
+        }
+
         setOrders(parsed);
       },
       (error) => {
@@ -152,6 +238,42 @@ export function AdminPanel({
 
     return unsubscribe;
   }, [firebaseUser]);
+
+  // Repeat gentle bell reminder every 18s while a new order alert banner stays unacknowledged
+  useEffect(() => {
+    if (!newOrderAlert || !soundEnabled) return;
+    const timer = window.setInterval(() => {
+      if (soundEnabledRef.current) {
+        playOrderBell(0.75);
+      }
+    }, 18_000);
+    return () => window.clearInterval(timer);
+  }, [newOrderAlert, soundEnabled]);
+
+  const handlePrintOrder = (order: Order) => {
+    setPrintingOrder(order);
+    window.requestAnimationFrame(() => {
+      window.setTimeout(() => {
+        window.print();
+      }, 120);
+    });
+  };
+
+  const handleToggleSound = () => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        unlockOrderSound();
+        playOrderBell(0.6);
+      }
+      return next;
+    });
+  };
+
+  const handleTestSound = () => {
+    unlockOrderSound();
+    playOrderBell(0.9);
+  };
 
   const handleLogout = async () => {
     if (firebaseUser) {
@@ -199,18 +321,26 @@ export function AdminPanel({
         <nav className="flex-1 p-3 space-y-1">
           {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
             const active = activeTab === id;
+            const badge = id === 'orders' ? unseenOrdersCount : 0;
             return (
               <button
                 key={id}
                 onClick={() => setActiveTab(id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   active
                     ? 'bg-[#b91c1c] text-white'
                     : 'text-[#c7bbb1] hover:bg-[#1f1714] hover:text-white'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
-                {label}
+                <span className="flex items-center gap-3">
+                  <Icon className="w-4 h-4 shrink-0" />
+                  {label}
+                </span>
+                {badge > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-[#eab308] text-[#140d0b] text-[10px] font-bold font-mono tabular-nums animate-pulse">
+                    {badge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -261,6 +391,7 @@ export function AdminPanel({
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-3 pb-2.5">
           {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
             const active = activeTab === id;
+            const badge = id === 'orders' ? unseenOrdersCount : 0;
             return (
               <button
                 key={id}
@@ -273,6 +404,11 @@ export function AdminPanel({
               >
                 <Icon className="w-3.5 h-3.5" />
                 {label}
+                {badge > 0 && (
+                  <span className="ml-0.5 px-1.5 rounded bg-[#eab308] text-[#140d0b] text-[10px] font-bold tabular-nums">
+                    {badge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -304,8 +440,56 @@ export function AdminPanel({
           </div>
         )}
 
+        {newOrderAlert && (
+          <div className="no-print mb-5 p-4 rounded-2xl bg-[#3b150e] border-2 border-[#eab308] shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[#eab308] text-[#140d0b] flex items-center justify-center shrink-0 animate-bounce">
+                <Bell className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-sm font-bold text-[#faf7f2]">
+                  Novo pedido recebido! #{newOrderAlert.code}
+                </p>
+                <p className="text-xs text-[#fef08a]">
+                  {newOrderAlert.customerName} · {newOrderAlert.neighborhoodName} ·{' '}
+                  <strong className="font-mono">{formatBRL(newOrderAlert.total)}</strong>
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => handlePrintOrder(newOrderAlert)}
+                className="px-3.5 py-2 rounded-xl bg-[#b91c1c] hover:bg-[#991b1b] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Imprimir
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('orders');
+                  setNewOrderAlert(null);
+                  setUnseenOrdersCount(0);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-[#eab308] hover:bg-[#ca9a06] text-[#140d0b] text-xs font-bold cursor-pointer"
+              >
+                Ver pedido
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewOrderAlert(null)}
+                aria-label="Dispensar alerta"
+                className="p-2 rounded-lg text-[#d6ccc2] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {cloudNotice && (
-          <div className="mb-5 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-sm text-amber-200 leading-relaxed no-print">
+          <div className="no-print mb-5 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-sm text-amber-200 leading-relaxed">
             {cloudNotice}
           </div>
         )}
@@ -325,13 +509,19 @@ export function AdminPanel({
             orders={orders}
             canWriteCloud={canWriteCloud}
             onOrderCreatedLocal={handleOrderCreatedLocal}
+            onPrintOrder={handlePrintOrder}
           />
         )}
         {activeTab === 'orders' && (
           <AdminOrders
             orders={orders}
+            settings={settings}
             canWriteCloud={canWriteCloud}
+            soundEnabled={soundEnabled}
+            onToggleSound={handleToggleSound}
+            onTestSound={handleTestSound}
             onUpdateStatusLocal={handleUpdateStatusLocal}
+            onPrintOrder={handlePrintOrder}
           />
         )}
         {activeTab === 'menu' && (
@@ -362,6 +552,18 @@ export function AdminPanel({
           />
         )}
       </main>
+
+      {/* Global Thermal Receipt Print Portal (prints ONLY the selected order cleanly) */}
+      {printingOrder && (
+        <div className="print-only-container hidden print:block">
+          <ThermalReceipt
+            order={printingOrder}
+            settings={settings}
+            allOrders={orders}
+            mode="print"
+          />
+        </div>
+      )}
     </div>
   );
 }

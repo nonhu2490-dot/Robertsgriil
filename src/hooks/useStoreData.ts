@@ -53,7 +53,18 @@ export function useStoreData(canWriteCloud = false) {
 
       let anyCloudData = false;
 
-      if (settingsSnap.exists()) {
+      const legacyItemIds = new Set([
+        'alcatrina-especial',
+        'combo-casal-brasa',
+        'pudim-leite-condensado',
+        'banana-caramelizada',
+      ]);
+      const legacyCategoryIds = new Set(['destaques', 'sobremesas', 'pratos', 'lanches']);
+      const cloudHasLegacyMenu =
+        itemsSnap.docs.some((d) => legacyItemIds.has(d.id)) ||
+        catsSnap.docs.some((d) => legacyCategoryIds.has(d.id));
+
+      if (settingsSnap.exists() && !cloudHasLegacyMenu) {
         anyCloudData = true;
         const data = settingsSnap.data() as Partial<StoreSettings>;
         setSettings({
@@ -69,14 +80,14 @@ export function useStoreData(canWriteCloud = false) {
         });
       }
 
-      if (!catsSnap.empty) {
+      if (!catsSnap.empty && !cloudHasLegacyMenu) {
         anyCloudData = true;
         setCategories(
           catsSnap.docs.map((d) => ({ ...(d.data() as Category), id: d.id }))
         );
       }
 
-      if (!itemsSnap.empty) {
+      if (!itemsSnap.empty && !cloudHasLegacyMenu) {
         anyCloudData = true;
         setMenuItems(
           itemsSnap.docs.map((d) => ({ ...(d.data() as MenuItem), id: d.id }))
@@ -90,7 +101,7 @@ export function useStoreData(canWriteCloud = false) {
         );
       }
 
-      setSyncedFromCloud(anyCloudData);
+      setSyncedFromCloud(anyCloudData && !cloudHasLegacyMenu);
     } catch (error) {
       // Offline or unseeded fallback: keep bundled catalog visible so 3G/offline users are never blocked
       console.warn('Usando cardápio local/cache:', error);
@@ -112,7 +123,26 @@ export function useStoreData(canWriteCloud = false) {
       return;
     }
     try {
+      const [existingCatsSnap, existingItemsSnap] = await Promise.all([
+        getDocs(query(collection(db, 'categories'), limit(200))),
+        getDocs(query(collection(db, 'menuItems'), limit(300))),
+      ]);
+
+      const validCatIds = new Set(DEFAULT_CATEGORIES.map((c) => c.id));
+      const validItemIds = new Set(DEFAULT_MENU_ITEMS.map((i) => i.id));
+
       const batch1 = writeBatch(db);
+      for (const oldCat of existingCatsSnap.docs) {
+        if (!validCatIds.has(oldCat.id)) {
+          batch1.delete(doc(db, 'categories', oldCat.id));
+        }
+      }
+      for (const oldItem of existingItemsSnap.docs) {
+        if (!validItemIds.has(oldItem.id)) {
+          batch1.delete(doc(db, 'menuItems', oldItem.id));
+        }
+      }
+
       batch1.set(doc(db, 'storeSettings', 'main'), {
         ...DEFAULT_STORE_SETTINGS,
         updatedAt: serverTimestamp(),

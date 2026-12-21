@@ -207,7 +207,7 @@ export default function App() {
   };
 
   const heroFeaturedItem =
-    availableItems.find((i) => i.id === 'alcatrina-especial') || featuredItems[0];
+    availableItems.find((i) => i.id === 'alcatrinha-200g') || featuredItems[0];
 
   const whatsappDirectUrl = `https://wa.me/${
     settings.whatsappNumber.replace(/\D/g, '') || '5569992213051'
@@ -326,12 +326,12 @@ export default function App() {
                   textWrap: 'balance',
                 }}
               >
-                {settings.heroTitle || 'Alcatrina Completa'}
+                {settings.heroTitle || 'Alcatrinha 200g'}
               </h1>
 
               <p className="mt-4 text-sm sm:text-base text-[#c7bbb1] leading-relaxed max-w-xl">
                 {settings.heroSubtitle ||
-                  'Espeto generoso de alcatra na brasa com arroz soltinho, farofa crocante, salada fresca e banana frita.'}
+                  'Simples: mandioca, creme de alho e farofa (R$ 22,00). Completo: arroz, farofa, vinagrete, mandioca e creme de alho (R$ 30,00).'}
               </p>
 
               <div className="mt-6 flex flex-wrap items-baseline gap-x-5 gap-y-2">
@@ -417,7 +417,7 @@ export default function App() {
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Buscar espetinho, lanche, porção..."
+                placeholder="Buscar espetinho, burger, baguete, porção, hot dog..."
                 className="w-full h-11 rounded-xl bg-[#16100e] border border-[#312520] pl-10 pr-9 text-sm text-[#faf7f2] placeholder:text-[#7c6f65] focus:outline-none focus:border-[#eab308]"
               />
               {searchQuery && (
@@ -736,15 +736,22 @@ function MenuCard({ item, onOpen, onQuickAdd }: MenuCardProps) {
         </p>
 
         <div className="mt-4 pt-3 border-t border-[#261d18] flex items-center justify-between gap-3">
-          <div className="flex items-baseline gap-2 font-mono tabular-nums">
-            <span className="text-base sm:text-lg font-semibold text-[#eab308]">
-              {formatBRL(item.price)}
-            </span>
-            {item.originalPrice && item.originalPrice > item.price && (
-              <span className="text-xs text-[#7d7066] line-through">
-                {formatBRL(item.originalPrice)}
+          <div className="flex flex-col font-mono tabular-nums">
+            {item.optionGroups?.some((g) => g.required && g.choices.some((c) => c.priceDelta > 0)) && (
+              <span className="font-sans text-[10px] uppercase tracking-wider text-[#9c8f85] leading-none mb-0.5">
+                a partir de
               </span>
             )}
+            <div className="flex items-baseline gap-2">
+              <span className="text-base sm:text-lg font-semibold text-[#eab308]">
+                {formatBRL(item.price)}
+              </span>
+              {item.originalPrice && item.originalPrice > item.price && (
+                <span className="text-xs text-[#7d7066] line-through">
+                  {formatBRL(item.originalPrice)}
+                </span>
+              )}
+            </div>
           </div>
 
           <button

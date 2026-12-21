@@ -1,14 +1,20 @@
 import { useMemo, useState } from 'react';
-import { MessageCircle, Printer } from 'lucide-react';
+import { Bell, BellOff, Eye, MessageCircle, Printer, Volume2, X } from 'lucide-react';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../../firebase';
-import type { Order, OrderStatus } from '../../types';
+import type { Order, OrderStatus, StoreSettings } from '../../types';
 import { formatBRL, ORDER_STATUS_META } from '../../utils/format';
+import { ThermalReceipt } from './ThermalReceipt';
 
 interface AdminOrdersProps {
   orders: Order[];
+  settings: StoreSettings;
   canWriteCloud: boolean;
+  soundEnabled: boolean;
+  onToggleSound: () => void;
+  onTestSound: () => void;
   onUpdateStatusLocal: (orderId: string, status: OrderStatus) => void;
+  onPrintOrder: (order: Order) => void;
 }
 
 const STATUS_FLOW: OrderStatus[] = [
@@ -21,11 +27,16 @@ const STATUS_FLOW: OrderStatus[] = [
 
 export function AdminOrders({
   orders,
+  settings,
   canWriteCloud,
+  soundEnabled,
+  onToggleSound,
+  onTestSound,
   onUpdateStatusLocal,
+  onPrintOrder,
 }: AdminOrdersProps) {
   const [filter, setFilter] = useState<'all' | OrderStatus>('all');
-  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [previewOrder, setPreviewOrder] = useState<Order | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
@@ -43,8 +54,8 @@ export function AdminOrders({
         });
       }
       onUpdateStatusLocal(order.id, nextStatus);
-      if (selectedOrder?.id === order.id) {
-        setSelectedOrder({ ...order, status: nextStatus });
+      if (previewOrder?.id === order.id) {
+        setPreviewOrder({ ...order, status: nextStatus });
       }
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
@@ -55,17 +66,49 @@ export function AdminOrders({
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="font-display text-3xl font-bold text-[#faf7f2]">
-          Gestão de pedidos
-        </h1>
-        <p className="text-sm text-[#a6998f]">
-          Pedidos de delivery e PDV sincronizados em tempo real.
-        </p>
+      <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="font-display text-3xl font-bold text-[#faf7f2]">
+            Gestão de pedidos
+          </h1>
+          <p className="text-sm text-[#a6998f]">
+            Pedidos de delivery e PDV sincronizados em tempo real.
+          </p>
+        </div>
+
+        {/* Bell alert controls */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onToggleSound}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              soundEnabled
+                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25'
+                : 'bg-[#1b1411] border-[#312520] text-[#9c8f85] hover:text-white'
+            }`}
+          >
+            {soundEnabled ? (
+              <Bell className="w-4 h-4 shrink-0" />
+            ) : (
+              <BellOff className="w-4 h-4 shrink-0" />
+            )}
+            {soundEnabled ? 'Sininho ativo' : 'Sininho silenciado'}
+          </button>
+
+          <button
+            type="button"
+            onClick={onTestSound}
+            title="Testar som de novo pedido"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#211815] hover:bg-[#2c201c] border border-[#3a2c26] text-xs font-semibold text-[#eab308] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Volume2 className="w-4 h-4 shrink-0" />
+            Testar som
+          </button>
+        </div>
       </div>
 
       {/* Filter tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+      <div className="no-print flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
         <button
           onClick={() => setFilter('all')}
           className={`px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
@@ -95,11 +138,11 @@ export function AdminOrders({
       </div>
 
       {filtered.length === 0 ? (
-        <div className="bg-[#16100e] border border-[#2d221d] rounded-2xl p-10 text-center text-sm text-[#9c8f85]">
+        <div className="no-print bg-[#16100e] border border-[#2d221d] rounded-2xl p-10 text-center text-sm text-[#9c8f85]">
           Nenhum pedido encontrado neste filtro.
         </div>
       ) : (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <div className="no-print grid grid-cols-1 xl:grid-cols-2 gap-4">
           {filtered.map((order) => {
             const meta = ORDER_STATUS_META[order.status];
             const cleanPhone = (order.customerPhone || '').replace(/\D/g, '');
@@ -147,6 +190,11 @@ export function AdminOrders({
                         <strong className="text-[#faf7f2]">{item.quantity}x</strong> {item.name}
                         {item.optionsSummary ? (
                           <span className="text-[#9c8f85]"> ({item.optionsSummary})</span>
+                        ) : null}
+                        {item.notes ? (
+                          <span className="block text-amber-300/90 pl-4">
+                            Obs: {item.notes}
+                          </span>
                         ) : null}
                       </span>
                       <span className="font-mono tabular-nums shrink-0">
@@ -202,14 +250,22 @@ export function AdminOrders({
                     )}
 
                     <button
-                      onClick={() => {
-                        setSelectedOrder(order);
-                        setTimeout(() => window.print(), 100);
-                      }}
-                      title="Imprimir pedido"
-                      className="h-9 w-9 rounded-lg bg-[#211815] hover:bg-[#2d211d] border border-[#3a2c26] text-[#faf7f2] flex items-center justify-center cursor-pointer"
+                      type="button"
+                      onClick={() => setPreviewOrder(order)}
+                      title="Visualizar comanda"
+                      className="h-9 w-9 rounded-lg bg-[#211815] hover:bg-[#2d211d] border border-[#3a2c26] text-[#d6ccc2] hover:text-white flex items-center justify-center cursor-pointer"
+                    >
+                      <Eye className="w-4 h-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onPrintOrder(order)}
+                      title="Imprimir comanda"
+                      className="h-9 px-3 rounded-lg bg-[#b91c1c] hover:bg-[#991b1b] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Printer className="w-4 h-4" />
+                      Imprimir
                     </button>
                   </div>
                 </div>
@@ -219,29 +275,53 @@ export function AdminOrders({
         </div>
       )}
 
-      {selectedOrder && (
-        <div className="hidden print:block text-black p-4 font-mono text-xs max-w-[300px]">
-          <p className="text-center font-bold text-sm">Robert&apos;s Grill</p>
-          <p className="text-center">Pedido #{selectedOrder.code}</p>
-          <hr className="my-2 border-black" />
-          <p>Cliente: {selectedOrder.customerName}</p>
-          {selectedOrder.customerPhone && <p>Tel: {selectedOrder.customerPhone}</p>}
-          {selectedOrder.address && <p>End: {selectedOrder.address}</p>}
-          <p>Bairro: {selectedOrder.neighborhoodName}</p>
-          <p>Pgto: {selectedOrder.paymentMethod}</p>
-          <hr className="my-2 border-black" />
-          {selectedOrder.items.map((item, i) => (
-            <div key={i} className="flex justify-between">
-              <span>
-                {item.quantity}x {item.name}
-              </span>
-              <span>{formatBRL(item.lineTotal)}</span>
+      {/* Comanda Preview Modal */}
+      {previewOrder && (
+        <div
+          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          onClick={() => setPreviewOrder(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-[#16100e] border border-[#312520] p-5 space-y-4 max-h-[92vh] overflow-y-auto shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-2xl font-bold text-[#faf7f2]">
+                Comanda #{previewOrder.code}
+              </h3>
+              <button
+                onClick={() => setPreviewOrder(null)}
+                aria-label="Fechar"
+                className="p-2 text-[#a6998f] hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
-          ))}
-          <hr className="my-2 border-black" />
-          <div className="flex justify-between font-bold">
-            <span>TOTAL</span>
-            <span>{formatBRL(selectedOrder.total)}</span>
+
+            <ThermalReceipt
+              order={previewOrder}
+              settings={settings}
+              allOrders={orders}
+              mode="preview"
+            />
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setPreviewOrder(null)}
+                className="flex-1 h-11 rounded-xl bg-[#211815] hover:bg-[#2d211d] border border-[#3a2c26] text-xs font-semibold text-[#d6ccc2] cursor-pointer"
+              >
+                Fechar
+              </button>
+              <button
+                type="button"
+                onClick={() => onPrintOrder(previewOrder)}
+                className="flex-1 h-11 rounded-xl bg-[#b91c1c] hover:bg-[#991b1b] text-xs font-semibold text-white inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                Imprimir comanda
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -20,6 +20,7 @@ interface AdminPOSProps {
   orders: Order[];
   canWriteCloud: boolean;
   onOrderCreatedLocal: (order: Order) => void;
+  onPrintOrder: (order: Order) => void;
 }
 
 interface POSCartLine {
@@ -34,6 +35,7 @@ export function AdminPOS({
   orders,
   canWriteCloud,
   onOrderCreatedLocal,
+  onPrintOrder,
 }: AdminPOSProps) {
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
@@ -203,7 +205,7 @@ export function AdminPOS({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-3xl font-bold text-[#faf7f2]">
             PDV — Caixa &amp; Balcão
@@ -232,7 +234,7 @@ export function AdminPOS({
           </span>
           {lastReceipt && (
             <button
-              onClick={() => window.print()}
+              onClick={() => onPrintOrder(lastReceipt)}
               className="inline-flex items-center gap-1.5 text-[#faf7f2] underline cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -242,7 +244,7 @@ export function AdminPOS({
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      <div className="no-print grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left: Item picker */}
         <div className="lg:col-span-7 space-y-4">
           <div className="flex flex-col sm:flex-row gap-3">
@@ -447,32 +449,6 @@ export function AdminPOS({
           </div>
         </div>
       </div>
-
-      {/* Printable thermal receipt (hidden on screen, visible on window.print) */}
-      {lastReceipt && (
-        <div className="hidden print:block text-black p-4 font-mono text-xs max-w-[300px]">
-          <p className="text-center font-bold text-sm">{settings.name}</p>
-          <p className="text-center">{settings.phoneDisplay}</p>
-          <p className="text-center mb-2">Pedido #{lastReceipt.code}</p>
-          <hr className="my-2 border-black" />
-          <p>Cliente: {lastReceipt.customerName}</p>
-          <p>Pagamento: {lastReceipt.paymentMethod}</p>
-          <hr className="my-2 border-black" />
-          {lastReceipt.items.map((item, i) => (
-            <div key={i} className="flex justify-between">
-              <span>
-                {item.quantity}x {item.name}
-              </span>
-              <span>{formatBRL(item.lineTotal)}</span>
-            </div>
-          ))}
-          <hr className="my-2 border-black" />
-          <div className="flex justify-between font-bold">
-            <span>TOTAL</span>
-            <span>{formatBRL(lastReceipt.total)}</span>
-          </div>
-        </div>
-      )}
 
       {/* Cash Closing Modal */}
       {showClosingModal && (

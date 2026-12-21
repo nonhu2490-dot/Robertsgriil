@@ -53,11 +53,33 @@
 }
 
 @media print {
+  @page {
+    size: 58mm auto;
+    margin: 1mm;
+  }
+  html,
   body {
     background: #ffffff !important;
-    color: #111111 !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
   }
   .no-print {
     display: none !important;
+  }
+  .print-only-container {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  .thermal-receipt {
+    display: block !important;
+    width: 54mm !important;
+    max-width: 100% !important;
+    margin: 0 auto !important;
+    color: #000000 !important;
+    background: #ffffff !important;
   }
 }
