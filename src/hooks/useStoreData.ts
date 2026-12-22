@@ -52,6 +52,84 @@ interface BlobCatalogResponse extends Partial<CloudCatalogSnapshot> {
   updatedAtMs?: number;
 }
 
+const CATALOG_CACHE_KEY = 'roberts_grill_catalog_v1';
+
+interface CachedCatalogSnapshot extends CloudCatalogSnapshot {
+  updatedAtMs: number;
+}
+
+function normalizeStoreSettings(sData: Partial<StoreSettings>): StoreSettings {
+  return {
+    ...DEFAULT_STORE_SETTINGS,
+    ...sData,
+    closedDays: Array.isArray(sData.closedDays)
+      ? sData.closedDays
+      : DEFAULT_STORE_SETTINGS.closedDays,
+    paymentMethods:
+      Array.isArray(sData.paymentMethods) && sData.paymentMethods.length > 0
+        ? sData.paymentMethods
+        : DEFAULT_STORE_SETTINGS.paymentMethods,
+  };
+}
+
+function readCatalogCache(): CachedCatalogSnapshot | null {
+  try {
+    const raw = localStorage.getItem(CATALOG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedCatalogSnapshot>;
+    if (!parsed?.settings || !Array.isArray(parsed.menuItems) || parsed.menuItems.length === 0) {
+      return null;
+    }
+    return {
+      settings: normalizeStoreSettings(parsed.settings),
+      categories:
+        Array.isArray(parsed.categories) && parsed.categories.length > 0
+          ? parsed.categories
+          : DEFAULT_CATEGORIES,
+      menuItems: parsed.menuItems,
+      neighborhoods:
+        Array.isArray(parsed.neighborhoods) && parsed.neighborhoods.length > 0
+          ? parsed.neighborhoods
+          : DEFAULT_NEIGHBORHOODS,
+      updatedAtMs: Number(parsed.updatedAtMs) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCatalogCache(snapshot: CloudCatalogSnapshot, updatedAtMs = Date.now()): void {
+  try {
+    localStorage.setItem(
+      CATALOG_CACHE_KEY,
+      JSON.stringify({ ...snapshot, updatedAtMs })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function sanitizeFirestoreId(rawId: string, prefix: string): string {
+  const cleaned = rawId
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 120);
+  return cleaned || `${prefix}-${Date.now()}`;
+}
+
+function sanitizeCategorySlug(rawSlug: string, fallbackId: string): string {
+  const cleaned = rawSlug
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  return cleaned || fallbackId.toLowerCase().replace(/[^a-z0-9-]+/g, '-') || 'categoria';
+}
+
 function getTimestampMillis(value: unknown): number {
   const ts = value as Timestamp | undefined;
   if (ts && typeof ts.toMillis === 'function') {
@@ -222,40 +300,68 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
 
       // Prefer Blob catalog snapshot when it is newer than Firestore (e.g. edited via e-mail/senha)
       if (blobValid && (!anyFirestoreData || blobUpdatedAtMs > firestoreUpdatedAtMs)) {
-        const sData = blobCatalog!.settings!;
-        setSettings({
-          ...DEFAULT_STORE_SETTINGS,
-          ...sData,
-          closedDays: Array.isArray(sData.closedDays)
-            ? sData.closedDays
-            : DEFAULT_STORE_SETTINGS.closedDays,
-          paymentMethods:
-            Array.isArray(sData.paymentMethods) && sData.paymentMethods.length > 0
-              ? sData.paymentMethods
-              : DEFAULT_STORE_SETTINGS.paymentMethods,
-        });
-        if (Array.isArray(blobCatalog!.categories) && blobCatalog!.categories.length > 0) {
-          setCategories(blobCatalog!.categories);
-        }
-        setMenuItems(blobCatalog!.menuItems!);
-        if (
-          Array.isArray(blobCatalog!.neighborhoods) &&
-          blobCatalog!.neighborhoods.length > 0
-        ) {
-          setNeighborhoods(blobCatalog!.neighborhoods);
-        }
+        const nextSnapshot: CloudCatalogSnapshot = {
+          settings: normalizeStoreSettings(blobCatalog!.settings!),
+          categories:
+            Array.isArray(blobCatalog!.categories) && blobCatalog!.categories.length > 0
+              ? blobCatalog!.categories
+              : DEFAULT_CATEGORIES,
+          menuItems: blobCatalog!.menuItems!,
+          neighborhoods:
+            Array.isArray(blobCatalog!.neighborhoods) &&
+            blobCatalog!.neighborhoods.length > 0
+              ? blobCatalog!.neighborhoods
+              : DEFAULT_NEIGHBORHOODS,
+        };
+        setSettings(nextSnapshot.settings);
+        setCategories(nextSnapshot.categories);
+        setMenuItems(nextSnapshot.menuItems);
+        setNeighborhoods(nextSnapshot.neighborhoods);
+        writeCatalogCache(nextSnapshot, blobUpdatedAtMs || Date.now());
         setSyncedFromCloud(true);
         return;
       }
 
-      if (fsSettings) setSettings(fsSettings);
-      if (fsCategories) setCategories(fsCategories);
-      if (fsMenuItems) setMenuItems(fsMenuItems);
-      if (fsNeighborhoods) setNeighborhoods(fsNeighborhoods);
+      if (anyFirestoreData && !cloudHasLegacyMenu) {
+        const nextSettings = fsSettings || DEFAULT_STORE_SETTINGS;
+        const nextCategories = fsCategories || DEFAULT_CATEGORIES;
+        const nextMenuItems = fsMenuItems || DEFAULT_MENU_ITEMS;
+        const nextNeighborhoods = fsNeighborhoods || DEFAULT_NEIGHBORHOODS;
+        setSettings(nextSettings);
+        setCategories(nextCategories);
+        setMenuItems(nextMenuItems);
+        setNeighborhoods(nextNeighborhoods);
+        writeCatalogCache(
+          {
+            settings: nextSettings,
+            categories: nextCategories,
+            menuItems: nextMenuItems,
+            neighborhoods: nextNeighborhoods,
+          },
+          firestoreUpdatedAtMs || Date.now()
+        );
+        setSyncedFromCloud(true);
+        return;
+      }
 
-      setSyncedFromCloud(anyFirestoreData && !cloudHasLegacyMenu);
+      const cached = readCatalogCache();
+      if (cached) {
+        setSettings(cached.settings);
+        setCategories(cached.categories);
+        setMenuItems(cached.menuItems);
+        setNeighborhoods(cached.neighborhoods);
+      }
+
+      setSyncedFromCloud(false);
     } catch (error) {
-      // Offline or unseeded fallback: keep bundled catalog visible so 3G/offline users are never blocked
+      const cached = readCatalogCache();
+      if (cached) {
+        setSettings(cached.settings);
+        setCategories(cached.categories);
+        setMenuItems(cached.menuItems);
+        setNeighborhoods(cached.neighborhoods);
+      }
+      // Offline or unseeded fallback: keep cached/bundled catalog visible so 3G/offline users are never blocked
       console.warn('Usando cardápio local/cache:', error);
     } finally {
       setLoadingCloud(false);
@@ -275,10 +381,12 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
     };
 
     if (!canWriteCloud) {
-      if (auth.currentUser || serverToken) {
-        await pushCatalogToBlob(nextSnapshot);
-        setSyncedFromCloud(true);
+      if (!auth.currentUser && !serverToken) {
+        throw new Error('Faça login novamente no painel administrativo para salvar alterações.');
       }
+      await pushCatalogToBlob(nextSnapshot);
+      writeCatalogCache(nextSnapshot);
+      setSyncedFromCloud(true);
       setSettings(DEFAULT_STORE_SETTINGS);
       setCategories(DEFAULT_CATEGORIES);
       setMenuItems(DEFAULT_MENU_ITEMS);
@@ -341,7 +449,9 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
       setCategories(DEFAULT_CATEGORIES);
       setMenuItems(DEFAULT_MENU_ITEMS);
       setNeighborhoods(DEFAULT_NEIGHBORHOODS);
+      writeCatalogCache(nextSnapshot);
       setSyncedFromCloud(true);
+      pushCatalogToBlob(nextSnapshot).catch(() => {});
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'storeSettings/main');
     }
@@ -349,16 +459,19 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
 
   const saveSettings = useCallback(
     async (next: StoreSettings) => {
+      const nextSnapshot: CloudCatalogSnapshot = {
+        settings: next,
+        categories,
+        menuItems,
+        neighborhoods,
+      };
       if (!canWriteCloud) {
-        if (auth.currentUser || serverToken) {
-          await pushCatalogToBlob({
-            settings: next,
-            categories,
-            menuItems,
-            neighborhoods,
-          });
-          setSyncedFromCloud(true);
+        if (!auth.currentUser && !serverToken) {
+          throw new Error('Faça login novamente no painel administrativo para salvar alterações.');
         }
+        await pushCatalogToBlob(nextSnapshot);
+        writeCatalogCache(nextSnapshot);
+        setSyncedFromCloud(true);
         setSettings(next);
         return;
       }
@@ -392,7 +505,9 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
         };
         await setDoc(doc(db, 'storeSettings', 'main'), payload);
         setSettings(next);
+        writeCatalogCache(nextSnapshot);
         setSyncedFromCloud(true);
+        pushCatalogToBlob(nextSnapshot).catch(() => {});
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, 'storeSettings/main');
       }
@@ -402,39 +517,56 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
 
   const saveCategory = useCallback(
     async (category: Category) => {
+      const safeId = sanitizeFirestoreId(category.id, 'cat');
+      const safeSlug = sanitizeCategorySlug(category.slug, safeId);
+      const normalizedCat: Category = {
+        ...category,
+        id: safeId,
+        name: category.name.trim().slice(0, 80),
+        slug: safeSlug,
+        order: Number(category.order) || 0,
+        active: Boolean(category.active),
+      };
+
       const computeNext = (prev: Category[]) => {
-        const idx = prev.findIndex((c) => c.id === category.id);
-        const next = idx >= 0 ? [...prev] : [...prev, category];
-        if (idx >= 0) next[idx] = category;
+        const idx = prev.findIndex((c) => c.id === normalizedCat.id);
+        const next = idx >= 0 ? [...prev] : [...prev, normalizedCat];
+        if (idx >= 0) next[idx] = normalizedCat;
         return next.sort((a, b) => a.order - b.order);
       };
 
+      const nextCats = computeNext(categories);
+      const nextSnapshot: CloudCatalogSnapshot = {
+        settings,
+        categories: nextCats,
+        menuItems,
+        neighborhoods,
+      };
+
       if (!canWriteCloud) {
-        const nextCats = computeNext(categories);
-        if (auth.currentUser || serverToken) {
-          await pushCatalogToBlob({
-            settings,
-            categories: nextCats,
-            menuItems,
-            neighborhoods,
-          });
-          setSyncedFromCloud(true);
+        if (!auth.currentUser && !serverToken) {
+          throw new Error('Faça login novamente no painel administrativo para salvar alterações.');
         }
+        await pushCatalogToBlob(nextSnapshot);
+        writeCatalogCache(nextSnapshot);
+        setSyncedFromCloud(true);
         setCategories(nextCats);
         return;
       }
       try {
-        await setDoc(doc(db, 'categories', category.id), {
-          id: category.id,
-          name: category.name.trim().slice(0, 80),
-          slug: category.slug.slice(0, 80),
-          order: Number(category.order) || 0,
-          active: Boolean(category.active),
+        await setDoc(doc(db, 'categories', normalizedCat.id), {
+          id: normalizedCat.id,
+          name: normalizedCat.name,
+          slug: normalizedCat.slug,
+          order: normalizedCat.order,
+          active: normalizedCat.active,
           updatedAt: serverTimestamp(),
         });
         setCategories(computeNext);
+        writeCatalogCache(nextSnapshot);
+        pushCatalogToBlob(nextSnapshot).catch(() => {});
       } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, `categories/${category.id}`);
+        handleFirestoreError(error, OperationType.WRITE, `categories/${normalizedCat.id}`);
       }
     },
     [canWriteCloud, categories, menuItems, neighborhoods, pushCatalogToBlob, serverToken, settings]
@@ -442,23 +574,28 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
 
   const removeCategory = useCallback(
     async (categoryId: string) => {
+      const nextCats = categories.filter((c) => c.id !== categoryId);
+      const nextSnapshot: CloudCatalogSnapshot = {
+        settings,
+        categories: nextCats,
+        menuItems,
+        neighborhoods,
+      };
       if (!canWriteCloud) {
-        const nextCats = categories.filter((c) => c.id !== categoryId);
-        if (auth.currentUser || serverToken) {
-          await pushCatalogToBlob({
-            settings,
-            categories: nextCats,
-            menuItems,
-            neighborhoods,
-          });
-          setSyncedFromCloud(true);
+        if (!auth.currentUser && !serverToken) {
+          throw new Error('Faça login novamente no painel administrativo para salvar alterações.');
         }
+        await pushCatalogToBlob(nextSnapshot);
+        writeCatalogCache(nextSnapshot);
+        setSyncedFromCloud(true);
         setCategories(nextCats);
         return;
       }
       try {
         await deleteDoc(doc(db, 'categories', categoryId));
         setCategories((prev) => prev.filter((c) => c.id !== categoryId));
+        writeCatalogCache(nextSnapshot);
+        pushCatalogToBlob(nextSnapshot).catch(() => {});
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `categories/${categoryId}`);
       }
@@ -468,13 +605,11 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
 
   const saveMenuItem = useCallback(
     async (item: MenuItem) => {
-      const computeNext = (prev: MenuItem[]) => {
-        const idx = prev.findIndex((i) => i.id === item.id);
-        const next = idx >= 0 ? [...prev] : [...prev, item];
-        if (idx >= 0) next[idx] = item;
-        return next.sort((a, b) => a.order - b.order);
-      };
-
+      const safeId = sanitizeFirestoreId(item.id, 'item');
+      const safeCategoryId = sanitizeFirestoreId(
+        item.categoryId || categories[0]?.id || 'espetinhos',
+        'cat'
+      );
       const cleanGallery = Array.from(
         new Set(
           (item.galleryUrls || [])
@@ -484,23 +619,42 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
       ).slice(0, 8);
       const normalizedItem: MenuItem = {
         ...item,
+        id: safeId,
+        categoryId: safeCategoryId,
+        name: item.name.trim().slice(0, 100),
+        description: item.description.trim().slice(0, 360),
+        price: Math.max(0, Number(item.price) || 0),
+        available: Boolean(item.available),
+        featured: Boolean(item.featured),
+        order: Number(item.order) || 0,
+        optionGroups: (item.optionGroups || []).slice(0, 6),
         imageUrl: item.imageUrl ? item.imageUrl.trim().slice(0, 180000) : '',
         galleryUrls: cleanGallery,
+        popularLabel: item.popularLabel ? item.popularLabel.trim().slice(0, 40) : '',
+      };
+
+      const computeNext = (prev: MenuItem[]) => {
+        const idx = prev.findIndex((i) => i.id === normalizedItem.id);
+        const next = idx >= 0 ? [...prev] : [...prev, normalizedItem];
+        if (idx >= 0) next[idx] = normalizedItem;
+        return next.sort((a, b) => a.order - b.order);
+      };
+
+      const nextItems = computeNext(menuItems);
+      const nextSnapshot: CloudCatalogSnapshot = {
+        settings,
+        categories,
+        menuItems: nextItems,
+        neighborhoods,
       };
 
       if (!canWriteCloud) {
-        const nextItems = computeNext(menuItems).map((it) =>
-          it.id === normalizedItem.id ? normalizedItem : it
-        );
-        if (auth.currentUser || serverToken) {
-          await pushCatalogToBlob({
-            settings,
-            categories,
-            menuItems: nextItems,
-            neighborhoods,
-          });
-          setSyncedFromCloud(true);
+        if (!auth.currentUser && !serverToken) {
+          throw new Error('Faça login novamente no painel administrativo para salvar alterações.');
         }
+        await pushCatalogToBlob(nextSnapshot);
+        writeCatalogCache(nextSnapshot);
+        setSyncedFromCloud(true);
         setMenuItems(nextItems);
         return;
       }
@@ -508,13 +662,13 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
         const payload: Record<string, unknown> = {
           id: normalizedItem.id,
           categoryId: normalizedItem.categoryId,
-          name: normalizedItem.name.trim().slice(0, 100),
-          description: normalizedItem.description.trim().slice(0, 360),
-          price: Math.max(0, Number(normalizedItem.price) || 0),
-          available: Boolean(normalizedItem.available),
-          featured: Boolean(normalizedItem.featured),
-          order: Number(normalizedItem.order) || 0,
-          optionGroups: (normalizedItem.optionGroups || []).slice(0, 6),
+          name: normalizedItem.name,
+          description: normalizedItem.description,
+          price: normalizedItem.price,
+          available: normalizedItem.available,
+          featured: normalizedItem.featured,
+          order: normalizedItem.order,
+          optionGroups: normalizedItem.optionGroups,
           galleryUrls: cleanGallery,
           updatedAt: serverTimestamp(),
         };
@@ -524,14 +678,14 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
         if (normalizedItem.imageUrl) {
           payload.imageUrl = normalizedItem.imageUrl;
         }
-        if (normalizedItem.popularLabel && normalizedItem.popularLabel.trim()) {
-          payload.popularLabel = normalizedItem.popularLabel.trim().slice(0, 40);
+        if (normalizedItem.popularLabel) {
+          payload.popularLabel = normalizedItem.popularLabel;
         }
 
         await setDoc(doc(db, 'menuItems', normalizedItem.id), payload);
-        setMenuItems((prev) =>
-          computeNext(prev).map((it) => (it.id === normalizedItem.id ? normalizedItem : it))
-        );
+        setMenuItems(computeNext);
+        writeCatalogCache(nextSnapshot);
+        pushCatalogToBlob(nextSnapshot).catch(() => {});
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, `menuItems/${normalizedItem.id}`);
       }
@@ -542,19 +696,22 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
   const toggleMenuItemAvailability = useCallback(
     async (item: MenuItem) => {
       const nextAvailable = !item.available;
+      const nextItems = menuItems.map((i) =>
+        i.id === item.id ? { ...i, available: nextAvailable } : i
+      );
+      const nextSnapshot: CloudCatalogSnapshot = {
+        settings,
+        categories,
+        menuItems: nextItems,
+        neighborhoods,
+      };
       if (!canWriteCloud) {
-        const nextItems = menuItems.map((i) =>
-          i.id === item.id ? { ...i, available: nextAvailable } : i
-        );
-        if (auth.currentUser || serverToken) {
-          await pushCatalogToBlob({
-            settings,
-            categories,
-            menuItems: nextItems,
-            neighborhoods,
-          });
-          setSyncedFromCloud(true);
+        if (!auth.currentUser && !serverToken) {
+          throw new Error('Faça login novamente no painel administrativo para salvar alterações.');
         }
+        await pushCatalogToBlob(nextSnapshot);
+        writeCatalogCache(nextSnapshot);
+        setSyncedFromCloud(true);
         setMenuItems(nextItems);
         return;
       }
@@ -566,6 +723,8 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
         setMenuItems((prev) =>
           prev.map((i) => (i.id === item.id ? { ...i, available: nextAvailable } : i))
         );
+        writeCatalogCache(nextSnapshot);
+        pushCatalogToBlob(nextSnapshot).catch(() => {});
       } catch (error) {
         await saveMenuItem({ ...item, available: nextAvailable });
         console.warn('Item sincronizado automaticamente:', error);
@@ -585,23 +744,28 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
 
   const removeMenuItem = useCallback(
     async (itemId: string) => {
+      const nextItems = menuItems.filter((i) => i.id !== itemId);
+      const nextSnapshot: CloudCatalogSnapshot = {
+        settings,
+        categories,
+        menuItems: nextItems,
+        neighborhoods,
+      };
       if (!canWriteCloud) {
-        const nextItems = menuItems.filter((i) => i.id !== itemId);
-        if (auth.currentUser || serverToken) {
-          await pushCatalogToBlob({
-            settings,
-            categories,
-            menuItems: nextItems,
-            neighborhoods,
-          });
-          setSyncedFromCloud(true);
+        if (!auth.currentUser && !serverToken) {
+          throw new Error('Faça login novamente no painel administrativo para salvar alterações.');
         }
+        await pushCatalogToBlob(nextSnapshot);
+        writeCatalogCache(nextSnapshot);
+        setSyncedFromCloud(true);
         setMenuItems(nextItems);
         return;
       }
       try {
         await deleteDoc(doc(db, 'menuItems', itemId));
         setMenuItems((prev) => prev.filter((i) => i.id !== itemId));
+        writeCatalogCache(nextSnapshot);
+        pushCatalogToBlob(nextSnapshot).catch(() => {});
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `menuItems/${itemId}`);
       }
@@ -611,38 +775,48 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
 
   const saveNeighborhood = useCallback(
     async (hood: Neighborhood) => {
+      const safeId = sanitizeFirestoreId(hood.id, 'bairro');
+      const normalizedHood: Neighborhood = {
+        id: safeId,
+        name: hood.name.trim().slice(0, 100),
+        fee: Math.max(0, Math.min(500, Number(hood.fee) || 0)),
+        active: Boolean(hood.active),
+      };
       const computeNext = (prev: Neighborhood[]) => {
-        const idx = prev.findIndex((h) => h.id === hood.id);
-        const next = idx >= 0 ? [...prev] : [...prev, hood];
-        if (idx >= 0) next[idx] = hood;
+        const idx = prev.findIndex((h) => h.id === normalizedHood.id);
+        const next = idx >= 0 ? [...prev] : [...prev, normalizedHood];
+        if (idx >= 0) next[idx] = normalizedHood;
         return next.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
       };
 
+      const nextHoods = computeNext(neighborhoods);
+      const nextSnapshot: CloudCatalogSnapshot = {
+        settings,
+        categories,
+        menuItems,
+        neighborhoods: nextHoods,
+      };
+
       if (!canWriteCloud) {
-        const nextHoods = computeNext(neighborhoods);
-        if (auth.currentUser || serverToken) {
-          await pushCatalogToBlob({
-            settings,
-            categories,
-            menuItems,
-            neighborhoods: nextHoods,
-          });
-          setSyncedFromCloud(true);
+        if (!auth.currentUser && !serverToken) {
+          throw new Error('Faça login novamente no painel administrativo para salvar alterações.');
         }
+        await pushCatalogToBlob(nextSnapshot);
+        writeCatalogCache(nextSnapshot);
+        setSyncedFromCloud(true);
         setNeighborhoods(nextHoods);
         return;
       }
       try {
-        await setDoc(doc(db, 'neighborhoods', hood.id), {
-          id: hood.id,
-          name: hood.name.trim().slice(0, 100),
-          fee: Math.max(0, Math.min(500, Number(hood.fee) || 0)),
-          active: Boolean(hood.active),
+        await setDoc(doc(db, 'neighborhoods', normalizedHood.id), {
+          ...normalizedHood,
           updatedAt: serverTimestamp(),
         });
         setNeighborhoods(computeNext);
+        writeCatalogCache(nextSnapshot);
+        pushCatalogToBlob(nextSnapshot).catch(() => {});
       } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, `neighborhoods/${hood.id}`);
+        handleFirestoreError(error, OperationType.WRITE, `neighborhoods/${normalizedHood.id}`);
       }
     },
     [canWriteCloud, categories, menuItems, neighborhoods, pushCatalogToBlob, serverToken, settings]
@@ -652,16 +826,19 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
     async (fee: number) => {
       const safeFee = Math.max(0, Math.min(500, Number(fee) || 0));
       const updated = neighborhoods.map((h) => ({ ...h, fee: safeFee }));
+      const nextSnapshot: CloudCatalogSnapshot = {
+        settings,
+        categories,
+        menuItems,
+        neighborhoods: updated,
+      };
       if (!canWriteCloud) {
-        if (auth.currentUser || serverToken) {
-          await pushCatalogToBlob({
-            settings,
-            categories,
-            menuItems,
-            neighborhoods: updated,
-          });
-          setSyncedFromCloud(true);
+        if (!auth.currentUser && !serverToken) {
+          throw new Error('Faça login novamente no painel administrativo para salvar alterações.');
         }
+        await pushCatalogToBlob(nextSnapshot);
+        writeCatalogCache(nextSnapshot);
+        setSyncedFromCloud(true);
         setNeighborhoods(updated);
         return;
       }
@@ -678,6 +855,8 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
         }
         await batch.commit();
         setNeighborhoods(updated);
+        writeCatalogCache(nextSnapshot);
+        pushCatalogToBlob(nextSnapshot).catch(() => {});
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, 'neighborhoods');
       }

@@ -89,6 +89,21 @@ function cleanEnvValue(value: string | undefined): string {
   return trimmed;
 }
 
+function resolveBlobToken(): string {
+  const raw = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+  if (!raw) return '';
+  const match = raw.match(/vercel_blob_rw_[A-Za-z0-9_]+/);
+  if (match) return match[0];
+  return raw.replace(/^BLOB_READ_WRITE_TOKEN=/i, '').replace(/^Bearer\s+/i, '').trim();
+}
+
+function sanitizeBlobError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  return raw
+    .replace(/vercel_blob_rw_[A-Za-z0-9_]+/g, '[token]')
+    .slice(0, 180);
+}
+
 function isEnvConfigured(): boolean {
   return cleanEnvValue(process.env.ADMIN_PASSWORD).length > 0;
 }
@@ -248,7 +263,7 @@ async function isAuthorizedUploadOrCatalog(req: Request): Promise<boolean> {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '4.5mb' }));
 
   app.get('/api/admin/status', (_req: Request, res: Response) => {
     res.json(getAuthStatus());
@@ -365,7 +380,7 @@ async function startServer() {
         return;
       }
 
-      const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+      const blobToken = resolveBlobToken();
       if (!blobToken) {
         res.status(503).json({
           code: 'BLOB_NOT_CONFIGURED',
@@ -465,7 +480,7 @@ async function startServer() {
   );
 
   app.get('/api/media', async (req: Request, res: Response) => {
-    const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+    const blobToken = resolveBlobToken();
     const pathname = typeof req.query.p === 'string' ? req.query.p.trim() : '';
     if (
       !blobToken ||
@@ -502,7 +517,7 @@ async function startServer() {
   });
 
   app.get('/api/catalog', async (_req: Request, res: Response) => {
-    const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+    const blobToken = resolveBlobToken();
     if (!blobToken) {
       res.json({ exists: false });
       return;
@@ -551,7 +566,7 @@ async function startServer() {
       });
       return;
     }
-    const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+    const blobToken = resolveBlobToken();
     if (!blobToken) {
       res.status(503).json({
         code: 'BLOB_NOT_CONFIGURED',
@@ -581,7 +596,7 @@ async function startServer() {
         token: blobToken,
       });
       res.json({ ok: true, updatedAtMs: payload.updatedAtMs });
-    } catch {
+    } catch (publicErr) {
       try {
         await put('roberts-grill/catalog-v1.json', jsonStr, {
           access: 'private',
@@ -591,8 +606,14 @@ async function startServer() {
           token: blobToken,
         });
         res.json({ ok: true, updatedAtMs: payload.updatedAtMs });
-      } catch {
-        res.status(500).json({ error: 'Falha ao salvar catálogo na nuvem.' });
+      } catch (privateErr) {
+        const detail = sanitizeBlobError(privateErr || publicErr);
+        const lower = detail.toLowerCase();
+        const friendly =
+          lower.includes('access denied') || lower.includes('token')
+            ? 'Token BLOB_READ_WRITE_TOKEN inválido na Vercel. Cole somente a chave vercel_blob_rw_... em Environment Variables e clique em Redeploy.'
+            : `Falha ao salvar catálogo na nuvem (${detail || 'erro Vercel Blob'}).`;
+        res.status(500).json({ code: 'BLOB_CATALOG_WRITE_FAILED', error: friendly, detail });
       }
     }
   });
@@ -603,7 +624,7 @@ async function startServer() {
       res.status(401).json({ error: 'Sessão administrativa necessária.' });
       return;
     }
-    const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+    const blobToken = resolveBlobToken();
     if (!blobToken) {
       res.json({ orders: [] });
       return;
@@ -652,7 +673,7 @@ async function startServer() {
         return;
       }
     }
-    const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+    const blobToken = resolveBlobToken();
     if (!blobToken) {
       res.json({ ok: true, stored: false });
       return;
@@ -710,7 +731,7 @@ async function startServer() {
       res.status(401).json({ error: 'Sessão administrativa necessária.' });
       return;
     }
-    const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+    const blobToken = resolveBlobToken();
     if (!blobToken) {
       res.json({ ok: true, stored: false });
       return;

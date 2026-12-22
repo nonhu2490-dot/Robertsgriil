@@ -1,9 +1,9 @@
 import type { ServerResponse } from 'http';
 import { get, put } from '@vercel/blob';
 import {
-  cleanEnvValue,
   inspectAdminAuthorization,
   readJsonBody,
+  resolveBlobToken,
   sendJson,
   type VercelRequest,
 } from './admin/_auth.js';
@@ -104,7 +104,7 @@ async function writeOrdersToBlob(
 }
 
 export default async function handler(req: VercelRequest, res: ServerResponse) {
-  const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+  const blobToken = resolveBlobToken();
 
   if (req.method === 'GET') {
     const authCheck = await inspectAdminAuthorization(req);

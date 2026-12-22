@@ -49,6 +49,21 @@ export function cleanEnvValue(value: string | undefined): string {
   return trimmed;
 }
 
+export function resolveBlobToken(): string {
+  const raw = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+  if (!raw) return '';
+  const match = raw.match(/vercel_blob_rw_[A-Za-z0-9_]+/);
+  if (match) return match[0];
+  return raw.replace(/^BLOB_READ_WRITE_TOKEN=/i, '').replace(/^Bearer\s+/i, '').trim();
+}
+
+export function sanitizeBlobError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  return raw
+    .replace(/vercel_blob_rw_[A-Za-z0-9_]+/g, '[token]')
+    .slice(0, 180);
+}
+
 // Derive a deterministic signing secret across Vercel serverless function instances
 // when server env secrets exist (ADMIN_PASSWORD / BLOB_READ_WRITE_TOKEN), so a session
 // created in /api/admin/login validates seamlessly in /api/upload and /api/catalog.
@@ -141,7 +156,7 @@ export async function readJsonBody(req: VercelRequest): Promise<Record<string, u
     let raw = '';
     req.on('data', (chunk: Buffer | string) => {
       raw += chunk.toString();
-      if (raw.length > 2 * 1024 * 1024) {
+      if (raw.length > 4.5 * 1024 * 1024) {
         req.destroy();
         resolve({});
       }

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { AlertCircle, CheckCircle2, Save, Upload } from 'lucide-react';
 import { IMAGE_PRESET_OPTIONS } from '../../data/seedData';
 import type { StoreSettings } from '../../types';
+import { formatFriendlyError } from '../../utils/format';
 import { ProductImage } from '../ProductImage';
 
 interface AdminSettingsProps {
@@ -96,10 +97,10 @@ export function AdminSettings({
         type: 'success',
         text: 'Configurações da loja salvas com sucesso.',
       });
-    } catch {
+    } catch (err) {
       setFeedback({
         type: 'error',
-        text: 'Erro ao salvar configurações.',
+        text: formatFriendlyError(err, 'Erro ao salvar configurações.'),
       });
     } finally {
       setSaving(false);

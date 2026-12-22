@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Check, Plus, Search } from 'lucide-react';
 import type { Neighborhood } from '../../types';
-import { formatBRL, makeSafeId } from '../../utils/format';
+import { formatBRL, formatFriendlyError, makeSafeId } from '../../utils/format';
 
 interface AdminNeighborhoodsProps {
   neighborhoods: Neighborhood[];
@@ -20,7 +20,9 @@ export function AdminNeighborhoods({
   const [newHoodName, setNewHoodName] = useState('');
   const [newHoodFee, setNewHoodFee] = useState('0');
   const [savedId, setSavedId] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [addingHood, setAddingHood] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [applyingBatch, setApplyingBatch] = useState(false);
 
   const filtered = useMemo(() => {
@@ -31,23 +33,53 @@ export function AdminNeighborhoods({
   const handleSaveFee = async (hood: Neighborhood) => {
     const raw = draftFees[hood.id] ?? String(hood.fee);
     const parsed = Math.max(0, Number(raw.replace(',', '.')) || 0);
-    await onSaveNeighborhood({ ...hood, fee: parsed });
-    setSavedId(hood.id);
-    setTimeout(() => setSavedId((cur) => (cur === hood.id ? null : cur)), 1800);
+    setBusyId(hood.id);
+    setFeedback(null);
+    try {
+      await onSaveNeighborhood({ ...hood, fee: parsed });
+      setSavedId(hood.id);
+      setTimeout(() => setSavedId((cur) => (cur === hood.id ? null : cur)), 1800);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: formatFriendlyError(err, `Não foi possível salvar a taxa de "${hood.name}".`),
+      });
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const handleToggleActive = async (hood: Neighborhood) => {
-    await onSaveNeighborhood({ ...hood, active: !hood.active });
+    setBusyId(hood.id);
+    setFeedback(null);
+    try {
+      await onSaveNeighborhood({ ...hood, active: !hood.active });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: formatFriendlyError(err, `Não foi possível alterar "${hood.name}".`),
+      });
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const handleBatchApply = async () => {
     const parsed = Math.max(0, Number(batchFee.replace(',', '.')) || 0);
     setApplyingBatch(true);
-    setFeedback('');
+    setFeedback(null);
     try {
       await onBatchUpdateFees(parsed);
       setDraftFees({});
-      setFeedback(`Taxa de ${formatBRL(parsed)} aplicada em todos os ${neighborhoods.length} bairros.`);
+      setFeedback({
+        type: 'success',
+        text: `Taxa de ${formatBRL(parsed)} aplicada em todos os ${neighborhoods.length} bairros.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: formatFriendlyError(err, 'Não foi possível atualizar as taxas em lote.'),
+      });
     } finally {
       setApplyingBatch(false);
     }
@@ -57,12 +89,26 @@ export function AdminNeighborhoods({
     e.preventDefault();
     const clean = newHoodName.trim();
     if (!clean) return;
-    const id = makeSafeId(clean) || `bairro-${Date.now()}`;
+    const baseId = makeSafeId(clean) || `bairro-${Date.now()}`;
+    const id = neighborhoods.some((h) => h.id === baseId)
+      ? `${baseId}-${Date.now().toString(36)}`
+      : baseId;
     const fee = Math.max(0, Number(newHoodFee.replace(',', '.')) || 0);
-    await onSaveNeighborhood({ id, name: clean, fee, active: true });
-    setNewHoodName('');
-    setNewHoodFee('0');
-    setFeedback(`Bairro "${clean}" adicionado.`);
+    setAddingHood(true);
+    setFeedback(null);
+    try {
+      await onSaveNeighborhood({ id, name: clean, fee, active: true });
+      setNewHoodName('');
+      setNewHoodFee('0');
+      setFeedback({ type: 'success', text: `Bairro "${clean}" adicionado.` });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: formatFriendlyError(err, 'Não foi possível adicionar o bairro.'),
+      });
+    } finally {
+      setAddingHood(false);
+    }
   };
 
   return (
@@ -77,8 +123,14 @@ export function AdminNeighborhoods({
       </div>
 
       {feedback && (
-        <p className="text-xs font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-4 py-3">
-          {feedback}
+        <p
+          className={`text-xs font-medium rounded-xl px-4 py-3 border ${
+            feedback.type === 'error'
+              ? 'text-red-300 bg-red-500/10 border-red-500/30'
+              : 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
+          }`}
+        >
+          {feedback.text}
         </p>
       )}
 
@@ -132,8 +184,9 @@ export function AdminNeighborhoods({
           />
           <button
             type="submit"
+            disabled={addingHood || !newHoodName.trim()}
             title="Adicionar bairro"
-            className="h-11 w-11 rounded-xl bg-[#b91c1c] hover:bg-[#991b1b] text-white flex items-center justify-center shrink-0 cursor-pointer"
+            className="h-11 w-11 rounded-xl bg-[#b91c1c] hover:bg-[#991b1b] disabled:opacity-50 text-white flex items-center justify-center shrink-0 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
           </button>
@@ -160,8 +213,10 @@ export function AdminNeighborhoods({
                   </td>
                   <td className="py-3 px-4">
                     <button
+                      type="button"
+                      disabled={busyId === hood.id}
                       onClick={() => handleToggleActive(hood)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer disabled:opacity-50 ${
                         hood.active
                           ? 'bg-emerald-500/15 text-emerald-300'
                           : 'bg-red-500/15 text-red-300'
@@ -184,10 +239,14 @@ export function AdminNeighborhoods({
                   </td>
                   <td className="py-3 px-4 text-right">
                     <button
+                      type="button"
+                      disabled={busyId === hood.id}
                       onClick={() => handleSaveFee(hood)}
-                      className="inline-flex items-center gap-1 px-3 h-9 rounded-lg bg-[#211815] hover:bg-[#b91c1c] text-xs font-semibold text-[#faf7f2] transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1 px-3 h-9 rounded-lg bg-[#211815] hover:bg-[#b91c1c] disabled:opacity-50 text-xs font-semibold text-[#faf7f2] transition-colors cursor-pointer"
                     >
-                      {savedId === hood.id ? (
+                      {busyId === hood.id ? (
+                        'Salvando...'
+                      ) : savedId === hood.id ? (
                         <>
                           <Check className="w-3.5 h-3.5 text-emerald-400" />
                           Salvo

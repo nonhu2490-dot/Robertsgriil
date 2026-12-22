@@ -1,9 +1,10 @@
 import type { ServerResponse } from 'http';
 import { get, put } from '@vercel/blob';
 import {
-  cleanEnvValue,
   isAuthorizedAdmin,
   readJsonBody,
+  resolveBlobToken,
+  sanitizeBlobError,
   sendJson,
   type VercelRequest,
 } from './admin/_auth.js';
@@ -45,7 +46,7 @@ async function readCatalogFromBlob(blobToken: string) {
 }
 
 export default async function handler(req: VercelRequest, res: ServerResponse) {
-  const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+  const blobToken = resolveBlobToken();
 
   if (req.method === 'GET') {
     if (!blobToken) {
@@ -121,7 +122,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       token: blobToken,
     });
     sendJson(res, 200, { ok: true, updatedAtMs: payload.updatedAtMs });
-  } catch {
+  } catch (publicErr) {
     try {
       await put(CATALOG_BLOB_PATH, jsonStr, {
         access: 'private',
@@ -131,8 +132,20 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         token: blobToken,
       });
       sendJson(res, 200, { ok: true, updatedAtMs: payload.updatedAtMs });
-    } catch {
-      sendJson(res, 500, { error: 'Falha ao salvar catálogo na nuvem.' });
+    } catch (privateErr) {
+      const detail = sanitizeBlobError(privateErr || publicErr);
+      const lower = detail.toLowerCase();
+      const friendly =
+        lower.includes('access denied') || lower.includes('token')
+          ? 'Token BLOB_READ_WRITE_TOKEN inválido na Vercel. Cole somente a chave vercel_blob_rw_... em Environment Variables e clique em Redeploy.'
+          : lower.includes('suspended') || lower.includes('does not exist')
+          ? `Loja Vercel Blob indisponível (${detail}). Confira o Storage na Vercel.`
+          : `Falha ao salvar catálogo na nuvem (${detail || 'erro Vercel Blob'}).`;
+      sendJson(res, 500, {
+        code: 'BLOB_CATALOG_WRITE_FAILED',
+        error: friendly,
+        detail,
+      });
     }
   }
 }

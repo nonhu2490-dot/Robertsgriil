@@ -2,7 +2,7 @@ import type { ServerResponse } from 'http';
 import { Readable } from 'stream';
 import type { ReadableStream as NodeReadableStream } from 'stream/web';
 import { get } from '@vercel/blob';
-import { cleanEnvValue, sendJson, type VercelRequest } from './admin/_auth.js';
+import { resolveBlobToken, sendJson, type VercelRequest } from './admin/_auth.js';
 
 const SAFE_MEDIA_PATH = /^roberts-grill\/(products|branding)\/[a-zA-Z0-9._-]+$/;
 const ALLOWED_IMAGE_MIME = new Set([
@@ -18,7 +18,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     return;
   }
 
-  const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+  const blobToken = resolveBlobToken();
   if (!blobToken) {
     res.statusCode = 404;
     res.end();

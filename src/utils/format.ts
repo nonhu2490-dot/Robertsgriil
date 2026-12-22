@@ -27,6 +27,28 @@ export function makeSafeId(input: string): string {
     .slice(0, 120);
 }
 
+export function formatFriendlyError(err: unknown, fallback: string): string {
+  if (!(err instanceof Error)) return fallback;
+  const msg = (err.message || '').trim();
+  if (!msg) return fallback;
+  if (msg.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(msg) as { error?: string };
+      const inner = (parsed.error || '').toLowerCase();
+      if (inner.includes('permission')) {
+        return 'Sem permissão para salvar esta alteração na nuvem. Faça login novamente como administrador.';
+      }
+      if (inner.includes('offline') || inner.includes('network')) {
+        return 'Sem conexão com a internet. Tente novamente.';
+      }
+      if (parsed.error) return parsed.error;
+    } catch {
+      return fallback;
+    }
+  }
+  return msg;
+}
+
 export function getStoreOpenStatus(settings: StoreSettings): {
   isOpen: boolean;
   label: string;

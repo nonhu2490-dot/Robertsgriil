@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Edit2, Plus, Trash2, Upload, X } from 'lucide-react';
 import { IMAGE_PRESET_OPTIONS } from '../../data/seedData';
 import type { Category, MenuItem } from '../../types';
-import { formatBRL, makeSafeId, slugify } from '../../utils/format';
+import { formatBRL, formatFriendlyError, makeSafeId, slugify } from '../../utils/format';
 import { ProductImage } from '../ProductImage';
 
 interface AdminMenuProps {
@@ -31,6 +31,11 @@ export function AdminMenu({
   const [isNewItem, setIsNewItem] = useState(false);
   const [newCatName, setNewCatName] = useState('');
   const [extraUrlInput, setExtraUrlInput] = useState('');
+  const [addingCategory, setAddingCategory] = useState(false);
+  const [busyCategoryId, setBusyCategoryId] = useState<string | null>(null);
+  const [confirmDeleteCatId, setConfirmDeleteCatId] = useState<string | null>(null);
+  const [busyItemId, setBusyItemId] = useState<string | null>(null);
+  const [confirmDeleteItemId, setConfirmDeleteItemId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -45,9 +50,10 @@ export function AdminMenu({
     setIsNewItem(true);
     setModalFeedback(null);
     setExtraUrlInput('');
+    setConfirmDeleteItemId(null);
     setEditingItem({
       id: `item-${Date.now()}`,
-      categoryId: categories[0]?.id || 'espetinhos',
+      categoryId: selectedCat !== 'all' ? selectedCat : categories[0]?.id || 'espetinhos',
       name: '',
       description: '',
       price: 20,
@@ -65,16 +71,105 @@ export function AdminMenu({
     e.preventDefault();
     const clean = newCatName.trim();
     if (!clean) return;
-    const id = makeSafeId(clean) || `cat-${Date.now()}`;
-    await onSaveCategory({
-      id,
-      name: clean,
-      slug: slugify(clean) || id,
-      order: categories.length + 1,
-      active: true,
-    });
-    setNewCatName('');
-    setFeedback({ type: 'success', text: `Categoria "${clean}" salva.` });
+    if (categories.some((c) => c.name.trim().toLowerCase() === clean.toLowerCase())) {
+      setFeedback({ type: 'error', text: `A categoria "${clean}" já existe.` });
+      return;
+    }
+    const baseId = makeSafeId(clean) || `cat-${Date.now()}`;
+    const id = categories.some((c) => c.id === baseId)
+      ? `${baseId}-${Date.now().toString(36)}`
+      : baseId;
+
+    setAddingCategory(true);
+    setFeedback(null);
+    try {
+      await onSaveCategory({
+        id,
+        name: clean,
+        slug: slugify(clean) || id,
+        order: categories.length + 1,
+        active: true,
+      });
+      setNewCatName('');
+      setFeedback({ type: 'success', text: `Categoria "${clean}" salva.` });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: formatFriendlyError(err, 'Não foi possível adicionar a categoria.'),
+      });
+    } finally {
+      setAddingCategory(false);
+    }
+  };
+
+  const handleRemoveCategory = async (cat: Category) => {
+    if (confirmDeleteCatId !== cat.id) {
+      setConfirmDeleteCatId(cat.id);
+      window.setTimeout(() => {
+        setConfirmDeleteCatId((cur) => (cur === cat.id ? null : cur));
+      }, 4000);
+      return;
+    }
+    setConfirmDeleteCatId(null);
+    setBusyCategoryId(cat.id);
+    setFeedback(null);
+    try {
+      await onRemoveCategory(cat.id);
+      if (selectedCat === cat.id) {
+        setSelectedCat('all');
+      }
+      setFeedback({ type: 'success', text: `Categoria "${cat.name}" removida.` });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: formatFriendlyError(err, 'Não foi possível excluir a categoria.'),
+      });
+    } finally {
+      setBusyCategoryId(null);
+    }
+  };
+
+  const handleToggleAvailability = async (item: MenuItem) => {
+    setBusyItemId(item.id);
+    setFeedback(null);
+    try {
+      await onToggleAvailability(item);
+      setFeedback({
+        type: 'success',
+        text: `"${item.name}" marcado como ${item.available ? 'pausado' : 'disponível'}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: formatFriendlyError(err, 'Não foi possível atualizar a disponibilidade do item.'),
+      });
+    } finally {
+      setBusyItemId(null);
+    }
+  };
+
+  const handleRemoveItem = async (item: MenuItem) => {
+    if (confirmDeleteItemId !== item.id) {
+      setConfirmDeleteItemId(item.id);
+      window.setTimeout(() => {
+        setConfirmDeleteItemId((cur) => (cur === item.id ? null : cur));
+      }, 4000);
+      return;
+    }
+    setConfirmDeleteItemId(null);
+    setBusyItemId(item.id);
+    setFeedback(null);
+    try {
+      await onRemoveMenuItem(item.id);
+      setFeedback({ type: 'success', text: `"${item.name}" excluído do cardápio.` });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: formatFriendlyError(err, 'Não foi possível excluir o produto.'),
+      });
+    } finally {
+      setBusyItemId(null);
+    }
   };
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -173,10 +268,10 @@ export function AdminMenu({
     } catch (err) {
       setModalFeedback({
         type: 'error',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Erro ao salvar produto. Verifique sua conexão e tente novamente.',
+        text: formatFriendlyError(
+          err,
+          'Erro ao salvar produto. Verifique sua conexão e tente novamente.'
+        ),
       });
     } finally {
       setSaving(false);
@@ -242,11 +337,21 @@ export function AdminMenu({
                 {cat.name}
               </button>
               <button
-                onClick={() => onRemoveCategory(cat.id)}
-                title={`Excluir categoria ${cat.name}`}
-                className="pr-2 pl-0.5 text-[#8c7e74] hover:text-red-400 cursor-pointer"
+                type="button"
+                disabled={busyCategoryId === cat.id}
+                onClick={() => handleRemoveCategory(cat)}
+                title={
+                  confirmDeleteCatId === cat.id
+                    ? `Clique novamente para confirmar exclusão de ${cat.name}`
+                    : `Excluir categoria ${cat.name}`
+                }
+                className={`pr-2 pl-1 py-1 text-[10px] font-semibold cursor-pointer disabled:opacity-50 ${
+                  confirmDeleteCatId === cat.id
+                    ? 'text-red-300'
+                    : 'text-[#8c7e74] hover:text-red-400'
+                }`}
               >
-                <X className="w-3 h-3" />
+                {confirmDeleteCatId === cat.id ? 'Excluir?' : <X className="w-3 h-3" />}
               </button>
             </div>
           ))}
@@ -262,9 +367,10 @@ export function AdminMenu({
           />
           <button
             type="submit"
-            className="px-3.5 h-9 rounded-lg bg-[#2d221d] hover:bg-[#3a2c26] text-xs font-semibold text-[#eab308] cursor-pointer"
+            disabled={addingCategory || !newCatName.trim()}
+            className="px-3.5 h-9 rounded-lg bg-[#2d221d] hover:bg-[#3a2c26] disabled:opacity-50 text-xs font-semibold text-[#eab308] cursor-pointer"
           >
-            Adicionar
+            {addingCategory ? 'Salvando...' : 'Adicionar'}
           </button>
         </form>
       </div>
@@ -313,36 +419,59 @@ export function AdminMenu({
 
                   <div className="flex items-center gap-1.5">
                     <button
-                      onClick={() => onToggleAvailability(item)}
-                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
+                      type="button"
+                      disabled={busyItemId === item.id}
+                      onClick={() => handleToggleAvailability(item)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
                         item.available
                           ? 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
                           : 'bg-red-500/15 text-red-300 hover:bg-red-500/25'
                       }`}
                     >
-                      {item.available ? 'Ativo' : 'Pausado'}
+                      {busyItemId === item.id
+                        ? 'Salvando...'
+                        : item.available
+                        ? 'Ativo'
+                        : 'Pausado'}
                     </button>
                     <button
+                      type="button"
+                      disabled={busyItemId === item.id}
                       onClick={() => {
                         setIsNewItem(false);
                         setModalFeedback(null);
                         setExtraUrlInput('');
+                        setConfirmDeleteItemId(null);
                         setEditingItem({
                           ...item,
                           galleryUrls: item.galleryUrls ? [...item.galleryUrls] : [],
                         });
                       }}
                       title="Editar item"
-                      className="p-2 rounded-lg bg-[#211815] hover:bg-[#2d211d] text-[#faf7f2] cursor-pointer"
+                      className="p-2 rounded-lg bg-[#211815] hover:bg-[#2d211d] disabled:opacity-50 text-[#faf7f2] cursor-pointer"
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
                     <button
-                      onClick={() => onRemoveMenuItem(item.id)}
-                      title="Excluir item"
-                      className="p-2 rounded-lg bg-[#211815] hover:bg-red-950/60 text-[#a6998f] hover:text-red-400 cursor-pointer"
+                      type="button"
+                      disabled={busyItemId === item.id}
+                      onClick={() => handleRemoveItem(item)}
+                      title={
+                        confirmDeleteItemId === item.id
+                          ? 'Clique novamente para excluir este produto'
+                          : 'Excluir item'
+                      }
+                      className={`rounded-lg cursor-pointer transition-colors disabled:opacity-50 ${
+                        confirmDeleteItemId === item.id
+                          ? 'px-2.5 py-1.5 bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold'
+                          : 'p-2 bg-[#211815] hover:bg-red-950/60 text-[#a6998f] hover:text-red-400'
+                      }`}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      {confirmDeleteItemId === item.id ? (
+                        'Confirmar'
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
                     </button>
                   </div>
                 </div>
@@ -356,7 +485,9 @@ export function AdminMenu({
       {editingItem && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
-          onClick={() => setEditingItem(null)}
+          onClick={() => {
+            if (!saving && !uploading) setEditingItem(null);
+          }}
         >
           <form
             onSubmit={handleSaveItem}
@@ -369,8 +500,9 @@ export function AdminMenu({
               </h2>
               <button
                 type="button"
+                disabled={saving || uploading}
                 onClick={() => setEditingItem(null)}
-                className="p-2 text-[#a6998f] hover:text-white cursor-pointer"
+                className="p-2 text-[#a6998f] hover:text-white cursor-pointer disabled:opacity-40"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -658,17 +790,18 @@ export function AdminMenu({
             <div className="flex justify-end gap-2 pt-3 border-t border-[#291f1b]">
               <button
                 type="button"
+                disabled={saving || uploading}
                 onClick={() => setEditingItem(null)}
-                className="px-4 h-10 rounded-xl border border-[#312520] text-xs font-medium text-[#d6ccc2] hover:bg-[#211815] cursor-pointer"
+                className="px-4 h-10 rounded-xl border border-[#312520] text-xs font-medium text-[#d6ccc2] hover:bg-[#211815] cursor-pointer disabled:opacity-50"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
-                disabled={saving}
+                disabled={saving || uploading}
                 className="px-5 h-10 rounded-xl bg-[#b91c1c] hover:bg-[#991b1b] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
-                {saving ? 'Salvando...' : 'Salvar produto'}
+                {saving ? 'Salvando...' : uploading ? 'Aguarde foto...' : 'Salvar produto'}
               </button>
             </div>
           </form>

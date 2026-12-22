@@ -5,6 +5,8 @@ import {
   cleanEnvValue,
   inspectAdminAuthorization,
   readJsonBody,
+  resolveBlobToken,
+  sanitizeBlobError,
   sendJson,
   type VercelRequest,
 } from './admin/_auth.js';
@@ -81,13 +83,6 @@ async function readBinaryBody(req: VercelRequest): Promise<Buffer | null> {
   });
 }
 
-function sanitizeErrorDetail(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err || '');
-  return raw
-    .replace(/vercel_blob_rw_[a-zA-Z0-9_]+/g, '[redacted]')
-    .slice(0, 180);
-}
-
 export default async function handler(req: VercelRequest, res: ServerResponse) {
   if (req.method !== 'POST') {
     sendJson(res, 405, { error: 'Método não permitido.' });
@@ -107,7 +102,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     return;
   }
 
-  const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+  const blobToken = resolveBlobToken();
   const hasOidc = Boolean(
     cleanEnvValue(process.env.VERCEL_OIDC_TOKEN) && cleanEnvValue(process.env.BLOB_STORE_ID)
   );
@@ -198,10 +193,15 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       });
       return;
     } catch (privateErr) {
-      const detail = sanitizeErrorDetail(privateErr || publicErr);
+      const detail = sanitizeBlobError(privateErr || publicErr);
+      const lower = detail.toLowerCase();
+      const friendly =
+        lower.includes('access denied') || lower.includes('token')
+          ? 'Token BLOB_READ_WRITE_TOKEN inválido na Vercel. Cole somente a chave vercel_blob_rw_... em Environment Variables e clique em Redeploy.'
+          : 'Falha ao salvar imagem no Vercel Blob.';
       sendJson(res, 500, {
         code: 'BLOB_UPLOAD_FAILED',
-        error: 'Falha ao salvar imagem no Vercel Blob.',
+        error: friendly,
         detail,
       });
     }
