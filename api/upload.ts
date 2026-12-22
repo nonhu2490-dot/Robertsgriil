@@ -4,6 +4,7 @@ import { put } from '@vercel/blob';
 import {
   cleanEnvValue,
   inspectAdminAuthorization,
+  readJsonBody,
   sendJson,
   type VercelRequest,
 } from './admin/_auth.js';
@@ -51,6 +52,10 @@ async function readBinaryBody(req: VercelRequest): Promise<Buffer | null> {
     const buf = Buffer.from(req.body);
     return buf.length <= MAX_UPLOAD_BYTES ? buf : null;
   }
+  if (typeof req.body === 'string') {
+    const buf = Buffer.from(req.body, 'binary');
+    return buf.length <= MAX_UPLOAD_BYTES ? buf : null;
+  }
 
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
@@ -76,6 +81,13 @@ async function readBinaryBody(req: VercelRequest): Promise<Buffer | null> {
   });
 }
 
+function sanitizeErrorDetail(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  return raw
+    .replace(/vercel_blob_rw_[a-zA-Z0-9_]+/g, '[redacted]')
+    .slice(0, 180);
+}
+
 export default async function handler(req: VercelRequest, res: ServerResponse) {
   if (req.method !== 'POST') {
     sendJson(res, 405, { error: 'Método não permitido.' });
@@ -86,7 +98,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
   if (!authCheck.authorized) {
     const message =
       authCheck.reason === 'NOT_ADMIN_EMAIL' && authCheck.email
-        ? `A conta conectada (${authCheck.email}) não tem permissão administrativa. Saia do painel e entre com a conta principal (nonhu2490@gmail.com).`
+        ? `A conta conectada (${authCheck.email}) não tem permissão administrativa.`
         : 'Faça login novamente no painel administrativo para enviar fotos.';
     sendJson(res, 401, {
       code: authCheck.reason || 'UNAUTHORIZED',
@@ -96,7 +108,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
   }
 
   const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
-  if (!blobToken) {
+  const hasOidc = Boolean(
+    cleanEnvValue(process.env.VERCEL_OIDC_TOKEN) && cleanEnvValue(process.env.BLOB_STORE_ID)
+  );
+  if (!blobToken && !hasOidc) {
     sendJson(res, 503, {
       code: 'BLOB_NOT_CONFIGURED',
       error:
@@ -105,13 +120,39 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     return;
   }
 
-  const rawFolder = req.headers['x-upload-folder'];
-  const folderInput = (Array.isArray(rawFolder) ? rawFolder[0] : rawFolder || 'products')
-    .trim()
-    .toLowerCase();
+  const rawContentType = req.headers['content-type'];
+  const contentTypeHeader = (
+    Array.isArray(rawContentType) ? rawContentType[0] : rawContentType || ''
+  ).toLowerCase();
+
+  let buffer: Buffer | null = null;
+  let folderInput = '';
+
+  if (contentTypeHeader.includes('application/json')) {
+    const body = await readJsonBody(req);
+    const b64 = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+    const cleanedB64 = b64.includes(',') ? b64.slice(b64.indexOf(',') + 1) : b64;
+    if (cleanedB64) {
+      const decoded = Buffer.from(cleanedB64, 'base64');
+      if (decoded.length <= MAX_UPLOAD_BYTES) {
+        buffer = decoded;
+      }
+    }
+    if (typeof body.folder === 'string') {
+      folderInput = body.folder.trim().toLowerCase();
+    }
+  } else {
+    buffer = await readBinaryBody(req);
+  }
+
+  if (!folderInput) {
+    const rawFolder = req.headers['x-upload-folder'];
+    folderInput = (Array.isArray(rawFolder) ? rawFolder[0] : rawFolder || 'products')
+      .trim()
+      .toLowerCase();
+  }
   const folder = ALLOWED_FOLDERS.has(folderInput) ? folderInput : 'products';
 
-  const buffer = await readBinaryBody(req);
   if (!buffer || buffer.length === 0) {
     sendJson(res, 400, {
       error: 'Imagem vazia ou maior que 4 MB.',
@@ -132,35 +173,37 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     .randomBytes(6)
     .toString('hex')}.${ext}`;
 
+  const tokenOption = blobToken ? { token: blobToken } : {};
+
   try {
     const blob = await put(pathname, buffer, {
       access: 'public',
       contentType: detectedMime,
       addRandomSuffix: true,
-      token: blobToken,
+      ...tokenOption,
     });
     sendJson(res, 200, { url: blob.url, provider: 'vercel-blob' });
-  } catch (err) {
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    if (rawMsg.toLowerCase().includes('private')) {
-      try {
-        const privateBlob = await put(pathname, buffer, {
-          access: 'private',
-          contentType: detectedMime,
-          addRandomSuffix: true,
-          token: blobToken,
-        });
-        sendJson(res, 200, {
-          url: `/api/media?p=${encodeURIComponent(privateBlob.pathname)}`,
-          provider: 'vercel-blob-private',
-        });
-        return;
-      } catch {
-        // Fall through to error response
-      }
+    return;
+  } catch (publicErr) {
+    try {
+      const privateBlob = await put(pathname, buffer, {
+        access: 'private',
+        contentType: detectedMime,
+        addRandomSuffix: true,
+        ...tokenOption,
+      });
+      sendJson(res, 200, {
+        url: `/api/media?p=${encodeURIComponent(privateBlob.pathname)}`,
+        provider: 'vercel-blob-private',
+      });
+      return;
+    } catch (privateErr) {
+      const detail = sanitizeErrorDetail(privateErr || publicErr);
+      sendJson(res, 500, {
+        code: 'BLOB_UPLOAD_FAILED',
+        error: 'Falha ao salvar imagem no Vercel Blob.',
+        detail,
+      });
     }
-    sendJson(res, 500, {
-      error: 'Falha ao salvar imagem no Vercel Blob. Confira o token BLOB_READ_WRITE_TOKEN na Vercel.',
-    });
   }
 }

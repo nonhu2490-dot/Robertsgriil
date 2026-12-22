@@ -146,3 +146,75 @@ export async function prepareImageForUpload(file: File): Promise<PreparedImage> 
       : new Error('Não foi possível preparar a imagem para envio.');
   }
 }
+
+export function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Falha ao ler imagem.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Falha ao converter imagem.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Produces a crisp compact WebP/JPEG Data URL (~40-90 KB) so uploads from a
+ * phone gallery still work reliably even if external Blob/Storage buckets fail.
+ */
+export async function compressImageToCompactDataUrl(
+  file: File,
+  maxBytes = 92 * 1024
+): Promise<string> {
+  const img = await loadImageElement(file);
+  const naturalW = img.naturalWidth || img.width;
+  const naturalH = img.naturalHeight || img.height;
+
+  const dimensions = [760, 580, 420];
+  const qualities = [0.76, 0.62, 0.48];
+
+  for (const maxDim of dimensions) {
+    const scale = Math.min(1, maxDim / Math.max(naturalW, naturalH, 1));
+    const width = Math.max(1, Math.round(naturalW * scale));
+    const height = Math.max(1, Math.round(naturalH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) continue;
+    ctx.drawImage(img, 0, 0, width, height);
+
+    for (const q of qualities) {
+      let blob = await canvasToBlob(canvas, 'image/webp', q);
+      if (!blob || blob.type !== 'image/webp') {
+        blob = await canvasToBlob(canvas, 'image/jpeg', q);
+      }
+      if (blob && blob.size <= maxBytes) {
+        return blobToDataUrl(blob);
+      }
+    }
+  }
+
+  // Last small fallback pass
+  const scale = Math.min(1, 360 / Math.max(naturalW, naturalH, 1));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(naturalW * scale));
+  canvas.height = Math.max(1, Math.round(naturalH * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Navegador sem suporte a processamento de imagem.');
+  }
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  const finalBlob =
+    (await canvasToBlob(canvas, 'image/webp', 0.45)) ||
+    (await canvasToBlob(canvas, 'image/jpeg', 0.45));
+  if (!finalBlob) {
+    throw new Error('Não foi possível otimizar a imagem.');
+  }
+  return blobToDataUrl(finalBlob);
+}
+

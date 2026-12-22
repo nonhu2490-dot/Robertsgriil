@@ -53,6 +53,7 @@ export interface MenuItem {
   price: number;
   originalPrice?: number;
   imageUrl?: string;
+  galleryUrls?: string[];
   available: boolean;
   featured: boolean;
   popularLabel?: string;

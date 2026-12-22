@@ -9,7 +9,7 @@ import {
 } from './admin/_auth.js';
 
 const CATALOG_BLOB_PATH = 'roberts-grill/catalog-v1.json';
-const MAX_CATALOG_BYTES = 1.5 * 1024 * 1024;
+const MAX_CATALOG_BYTES = 4 * 1024 * 1024;
 
 async function readCatalogFromBlob(blobToken: string) {
   let result = null;
@@ -21,16 +21,17 @@ async function readCatalogFromBlob(blobToken: string) {
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message.toLowerCase() : '';
-    if (msg.includes('private')) {
+    if (msg.includes('not found') || msg.includes('404')) {
+      return null;
+    }
+    try {
       result = await get(CATALOG_BLOB_PATH, {
         access: 'private',
         useCache: false,
         token: blobToken,
       });
-    } else if (msg.includes('not found') || msg.includes('404')) {
+    } catch {
       return null;
-    } else {
-      throw err;
     }
   }
 
@@ -120,23 +121,18 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       token: blobToken,
     });
     sendJson(res, 200, { ok: true, updatedAtMs: payload.updatedAtMs });
-  } catch (err) {
-    const rawMsg = err instanceof Error ? err.message.toLowerCase() : '';
-    if (rawMsg.includes('private')) {
-      try {
-        await put(CATALOG_BLOB_PATH, jsonStr, {
-          access: 'private',
-          contentType: 'application/json',
-          addRandomSuffix: false,
-          allowOverwrite: true,
-          token: blobToken,
-        });
-        sendJson(res, 200, { ok: true, updatedAtMs: payload.updatedAtMs });
-        return;
-      } catch {
-        // Fall through
-      }
+  } catch {
+    try {
+      await put(CATALOG_BLOB_PATH, jsonStr, {
+        access: 'private',
+        contentType: 'application/json',
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        token: blobToken,
+      });
+      sendJson(res, 200, { ok: true, updatedAtMs: payload.updatedAtMs });
+    } catch {
+      sendJson(res, 500, { error: 'Falha ao salvar catálogo na nuvem.' });
     }
-    sendJson(res, 500, { error: 'Falha ao salvar catálogo na nuvem.' });
   }
 }

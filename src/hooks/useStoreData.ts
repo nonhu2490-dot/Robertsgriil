@@ -22,7 +22,11 @@ import {
   OperationType,
   storage,
 } from '../firebase';
-import { prepareImageForUpload } from '../utils/image';
+import {
+  blobToDataUrl,
+  compressImageToCompactDataUrl,
+  prepareImageForUpload,
+} from '../utils/image';
 import {
   DEFAULT_CATEGORIES,
   DEFAULT_MENU_ITEMS,
@@ -382,8 +386,8 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
           heroTitle: (next.heroTitle || '').trim().slice(0, 120),
           heroSubtitle: (next.heroSubtitle || '').trim().slice(0, 240),
           heroPrice: Math.max(0, Number(next.heroPrice) || 0),
-          heroBannerUrl: (next.heroBannerUrl || '').trim().slice(0, 500),
-          logoUrl: (next.logoUrl || '').trim().slice(0, 500),
+          heroBannerUrl: (next.heroBannerUrl || '').trim().slice(0, 180000),
+          logoUrl: (next.logoUrl || '').trim().slice(0, 180000),
           updatedAt: serverTimestamp(),
         };
         await setDoc(doc(db, 'storeSettings', 'main'), payload);
@@ -471,8 +475,23 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
         return next.sort((a, b) => a.order - b.order);
       };
 
+      const cleanGallery = Array.from(
+        new Set(
+          (item.galleryUrls || [])
+            .map((u) => (u || '').trim().slice(0, 180000))
+            .filter(Boolean)
+        )
+      ).slice(0, 8);
+      const normalizedItem: MenuItem = {
+        ...item,
+        imageUrl: item.imageUrl ? item.imageUrl.trim().slice(0, 180000) : '',
+        galleryUrls: cleanGallery,
+      };
+
       if (!canWriteCloud) {
-        const nextItems = computeNext(menuItems);
+        const nextItems = computeNext(menuItems).map((it) =>
+          it.id === normalizedItem.id ? normalizedItem : it
+        );
         if (auth.currentUser || serverToken) {
           await pushCatalogToBlob({
             settings,
@@ -487,31 +506,34 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
       }
       try {
         const payload: Record<string, unknown> = {
-          id: item.id,
-          categoryId: item.categoryId,
-          name: item.name.trim().slice(0, 100),
-          description: item.description.trim().slice(0, 360),
-          price: Math.max(0, Number(item.price) || 0),
-          available: Boolean(item.available),
-          featured: Boolean(item.featured),
-          order: Number(item.order) || 0,
-          optionGroups: (item.optionGroups || []).slice(0, 6),
+          id: normalizedItem.id,
+          categoryId: normalizedItem.categoryId,
+          name: normalizedItem.name.trim().slice(0, 100),
+          description: normalizedItem.description.trim().slice(0, 360),
+          price: Math.max(0, Number(normalizedItem.price) || 0),
+          available: Boolean(normalizedItem.available),
+          featured: Boolean(normalizedItem.featured),
+          order: Number(normalizedItem.order) || 0,
+          optionGroups: (normalizedItem.optionGroups || []).slice(0, 6),
+          galleryUrls: cleanGallery,
           updatedAt: serverTimestamp(),
         };
-        if (typeof item.originalPrice === 'number' && item.originalPrice > 0) {
-          payload.originalPrice = item.originalPrice;
+        if (typeof normalizedItem.originalPrice === 'number' && normalizedItem.originalPrice > 0) {
+          payload.originalPrice = normalizedItem.originalPrice;
         }
-        if (item.imageUrl && item.imageUrl.trim()) {
-          payload.imageUrl = item.imageUrl.trim().slice(0, 500);
+        if (normalizedItem.imageUrl) {
+          payload.imageUrl = normalizedItem.imageUrl;
         }
-        if (item.popularLabel && item.popularLabel.trim()) {
-          payload.popularLabel = item.popularLabel.trim().slice(0, 40);
+        if (normalizedItem.popularLabel && normalizedItem.popularLabel.trim()) {
+          payload.popularLabel = normalizedItem.popularLabel.trim().slice(0, 40);
         }
 
-        await setDoc(doc(db, 'menuItems', item.id), payload);
-        setMenuItems(computeNext);
+        await setDoc(doc(db, 'menuItems', normalizedItem.id), payload);
+        setMenuItems((prev) =>
+          computeNext(prev).map((it) => (it.id === normalizedItem.id ? normalizedItem : it))
+        );
       } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, `menuItems/${item.id}`);
+        handleFirestoreError(error, OperationType.WRITE, `menuItems/${normalizedItem.id}`);
       }
     },
     [canWriteCloud, categories, menuItems, neighborhoods, pushCatalogToBlob, serverToken, settings]
@@ -666,58 +688,74 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
   const uploadMediaFile = useCallback(
     async (file: File, folder = 'products'): Promise<string> => {
       const prepared = await prepareImageForUpload(file);
+      const imageDataUrl = await blobToDataUrl(prepared.blob);
 
       const postToUploadApi = async (authHeaders: Record<string, string>) =>
         fetch('/api/upload', {
           method: 'POST',
           headers: {
             ...authHeaders,
-            'Content-Type': prepared.contentType,
-            'x-upload-folder': folder,
+            'Content-Type': 'application/json',
           },
-          body: prepared.blob,
+          body: JSON.stringify({
+            imageBase64: imageDataUrl,
+            contentType: prepared.contentType,
+            folder,
+          }),
         });
 
       const headers = await buildAuthHeaders(false);
       if (headers.Authorization || headers['x-admin-session']) {
-        let res = await postToUploadApi(headers);
+        try {
+          let res = await postToUploadApi(headers);
 
-        if (res.status === 401 && auth.currentUser) {
-          const refreshedHeaders = await buildAuthHeaders(true);
-          res = await postToUploadApi(refreshedHeaders);
-        }
+          if (res.status === 401 && auth.currentUser) {
+            const refreshedHeaders = await buildAuthHeaders(true);
+            res = await postToUploadApi(refreshedHeaders);
+          }
 
-        const data = (await res.json().catch(() => ({}))) as {
-          url?: string;
-          code?: string;
-          error?: string;
-        };
+          const data = (await res.json().catch(() => ({}))) as {
+            url?: string;
+            code?: string;
+            error?: string;
+          };
 
-        if (res.ok && data.url) {
-          return data.url;
-        }
+          if (res.ok && data.url) {
+            return data.url;
+          }
 
-        // Only fall back to Firebase Storage if Vercel Blob isn't configured in this env
-        if (res.status !== 503 && data.code !== 'BLOB_NOT_CONFIGURED') {
-          throw new Error(
-            data.error || 'Não foi possível enviar a imagem para a Vercel Blob.'
-          );
+          if (res.status === 401) {
+            throw new Error(
+              data.error || 'Faça login novamente no painel administrativo para enviar fotos.'
+            );
+          }
+        } catch (uploadErr) {
+          if (
+            uploadErr instanceof Error &&
+            uploadErr.message.includes('permissão administrativa')
+          ) {
+            throw uploadErr;
+          }
+          // Fall through cleanly to Firebase Storage / embedded WebP fallback
         }
       }
 
-      // Fallback to Firebase Storage (only when signed in with Firebase Auth)
+      // Tier 2: Firebase Storage (when configured & signed in with Firebase Auth)
       if (auth.currentUser) {
-        const storagePath = `roberts-grill/${folder}/${Date.now()}-${Math.random()
-          .toString(36)
-          .slice(2, 8)}.${prepared.extension}`;
-        const fileRef = ref(storage, storagePath);
-        await uploadBytes(fileRef, prepared.blob, { contentType: prepared.contentType });
-        return getDownloadURL(fileRef);
+        try {
+          const storagePath = `roberts-grill/${folder}/${Date.now()}-${Math.random()
+            .toString(36)
+            .slice(2, 8)}.${prepared.extension}`;
+          const fileRef = ref(storage, storagePath);
+          await uploadBytes(fileRef, prepared.blob, { contentType: prepared.contentType });
+          return await getDownloadURL(fileRef);
+        } catch {
+          // Fall through cleanly to compact Data URL fallback
+        }
       }
 
-      throw new Error(
-        'Para enviar fotos da galeria e aparecer para todos os clientes, confirme que o Vercel Blob está conectado (BLOB_READ_WRITE_TOKEN) ou entre com Google.'
-      );
+      // Tier 3: Zero-failure compressed WebP fallback (saves in catalog/Firestore cleanly)
+      return compressImageToCompactDataUrl(file);
     },
     [buildAuthHeaders]
   );

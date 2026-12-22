@@ -30,6 +30,7 @@ export function AdminMenu({
   const [editingItem, setEditingItem] = useState<MenuItem | null>(null);
   const [isNewItem, setIsNewItem] = useState(false);
   const [newCatName, setNewCatName] = useState('');
+  const [extraUrlInput, setExtraUrlInput] = useState('');
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -43,6 +44,7 @@ export function AdminMenu({
   const openNewItem = () => {
     setIsNewItem(true);
     setModalFeedback(null);
+    setExtraUrlInput('');
     setEditingItem({
       id: `item-${Date.now()}`,
       categoryId: categories[0]?.id || 'espetinhos',
@@ -50,6 +52,7 @@ export function AdminMenu({
       description: '',
       price: 20,
       imageUrl: IMAGE_PRESET_OPTIONS[1].url,
+      galleryUrls: [],
       available: true,
       featured: false,
       popularLabel: '',
@@ -98,13 +101,65 @@ export function AdminMenu({
     }
   };
 
+  const handleAddExtraUrls = () => {
+    if (!editingItem) return;
+    const candidates = extraUrlInput
+      .split(/[\n,;]+/)
+      .map((u) => u.trim())
+      .filter(Boolean);
+    if (candidates.length === 0) return;
+
+    const invalid = candidates.find(
+      (u) =>
+        !u.startsWith('https://') &&
+        !u.startsWith('http://') &&
+        !u.startsWith('/') &&
+        !u.startsWith('data:image/')
+    );
+    if (invalid) {
+      setModalFeedback({
+        type: 'error',
+        text: 'Informe uma URL válida começando com https:// ou http://.',
+      });
+      return;
+    }
+
+    const current = editingItem.galleryUrls || [];
+    const merged = Array.from(new Set([...current, ...candidates])).slice(0, 8);
+    setEditingItem({ ...editingItem, galleryUrls: merged });
+    setExtraUrlInput('');
+    setModalFeedback(null);
+  };
+
+  const handleRemoveExtraUrl = (targetUrl: string) => {
+    if (!editingItem) return;
+    setEditingItem({
+      ...editingItem,
+      galleryUrls: (editingItem.galleryUrls || []).filter((u) => u !== targetUrl),
+    });
+  };
+
+  const handleMakePrimaryPhoto = (targetUrl: string) => {
+    if (!editingItem) return;
+    const previousMain = (editingItem.imageUrl || '').trim();
+    const rest = (editingItem.galleryUrls || []).filter((u) => u !== targetUrl);
+    if (previousMain && previousMain !== targetUrl) {
+      rest.unshift(previousMain);
+    }
+    setEditingItem({
+      ...editingItem,
+      imageUrl: targetUrl,
+      galleryUrls: rest.slice(0, 8),
+    });
+  };
+
   const handleSaveItem = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingItem || !editingItem.name.trim()) return;
-    if ((editingItem.imageUrl || '').length > 500) {
+    if ((editingItem.imageUrl || '').length > 180000) {
       setModalFeedback({
         type: 'error',
-        text: 'A URL da imagem é muito longa (máximo 500 caracteres). Use o botão Upload.',
+        text: 'A imagem ficou muito grande. Tente selecionar outra foto.',
       });
       return;
     }
@@ -115,10 +170,13 @@ export function AdminMenu({
       await onSaveMenuItem(editingItem);
       setFeedback({ type: 'success', text: `"${editingItem.name}" salvo com sucesso.` });
       setEditingItem(null);
-    } catch {
+    } catch (err) {
       setModalFeedback({
         type: 'error',
-        text: 'Erro ao salvar produto. Verifique se sua conta de administrador está conectada.',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Erro ao salvar produto. Verifique sua conexão e tente novamente.',
       });
     } finally {
       setSaving(false);
@@ -268,7 +326,11 @@ export function AdminMenu({
                       onClick={() => {
                         setIsNewItem(false);
                         setModalFeedback(null);
-                        setEditingItem({ ...item });
+                        setExtraUrlInput('');
+                        setEditingItem({
+                          ...item,
+                          galleryUrls: item.galleryUrls ? [...item.galleryUrls] : [],
+                        });
                       }}
                       title="Editar item"
                       className="p-2 rounded-lg bg-[#211815] hover:bg-[#2d211d] text-[#faf7f2] cursor-pointer"
@@ -416,9 +478,9 @@ export function AdminMenu({
               />
             </div>
 
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               <label className="block text-xs font-medium text-[#d6ccc2]">
-                Foto do produto (envio automático para Vercel Blob)
+                Foto principal (dispositivo ou URL externa)
               </label>
 
               <div className="flex items-start gap-3">
@@ -438,7 +500,7 @@ export function AdminMenu({
                       onChange={(e) =>
                         setEditingItem({ ...editingItem, imageUrl: e.target.value })
                       }
-                      placeholder="URL da imagem ou clique em Upload..."
+                      placeholder="Cole a URL da imagem ou toque em Upload..."
                       className="flex-1 min-w-0 h-10 rounded-xl bg-[#1d1512] border border-[#312520] px-3 text-xs text-[#faf7f2] focus:outline-none focus:border-[#eab308]"
                     />
                     <label
@@ -450,7 +512,7 @@ export function AdminMenu({
                       {uploading ? 'Enviando...' : 'Upload'}
                       <input
                         type="file"
-                        accept="image/jpeg,image/png,image/webp,image/gif"
+                        accept="image/*"
                         disabled={uploading}
                         onChange={handleImageUpload}
                         className="hidden"
@@ -493,6 +555,78 @@ export function AdminMenu({
                     {preset.label}
                   </button>
                 ))}
+              </div>
+
+              {/* Extra external URLs gallery */}
+              <div className="pt-3 border-t border-[#291f1b] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-[#d6ccc2]">
+                    Mais fotos via URL externa (opcional)
+                  </label>
+                  <span className="text-[11px] text-[#9c8f85] tabular-nums">
+                    {(editingItem.galleryUrls || []).length}/8 extras
+                  </span>
+                </div>
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={extraUrlInput}
+                    onChange={(e) => setExtraUrlInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddExtraUrls();
+                      }
+                    }}
+                    placeholder="https://site.com/foto-extra.jpg (adicione quantas quiser)"
+                    className="flex-1 min-w-0 h-10 rounded-xl bg-[#1d1512] border border-[#312520] px-3 text-xs text-[#faf7f2] placeholder:text-[#786b62] focus:outline-none focus:border-[#eab308]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddExtraUrls}
+                    disabled={(editingItem.galleryUrls || []).length >= 8}
+                    className="inline-flex items-center gap-1 px-3 h-10 rounded-xl bg-[#211815] hover:bg-[#2c211d] disabled:opacity-50 border border-[#3a2c26] text-xs font-semibold text-[#eab308] whitespace-nowrap cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Adicionar URL
+                  </button>
+                </div>
+
+                {(editingItem.galleryUrls || []).length > 0 && (
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 pt-1">
+                    {(editingItem.galleryUrls || []).map((url, idx) => (
+                      <div
+                        key={`${url}-${idx}`}
+                        className="group relative rounded-xl overflow-hidden bg-[#120c0a] border border-[#312520] aspect-[4/3]"
+                      >
+                        <ProductImage
+                          src={url}
+                          alt={`Foto extra ${idx + 1}`}
+                          categoryId={editingItem.categoryId}
+                          className="w-full h-full"
+                        />
+                        <div className="absolute inset-x-0 bottom-0 p-1 bg-gradient-to-t from-black/85 via-black/45 to-transparent flex items-center justify-between gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleMakePrimaryPhoto(url)}
+                            className="px-1.5 py-0.5 rounded bg-[#211815]/90 hover:bg-[#eab308] text-[10px] font-semibold text-[#faf7f2] hover:text-[#140d0b] cursor-pointer"
+                          >
+                            Principal
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveExtraUrl(url)}
+                            aria-label="Remover foto extra"
+                            className="w-5 h-5 rounded bg-black/70 hover:bg-red-600 text-white flex items-center justify-center cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 

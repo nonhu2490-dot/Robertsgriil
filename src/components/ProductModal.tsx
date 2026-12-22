@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Minus, Plus, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Minus, Plus, X } from 'lucide-react';
 import type { CartItem, MenuItem, SelectedOption } from '../types';
 import { formatBRL } from '../utils/format';
 import { ProductImage } from './ProductImage';
@@ -15,6 +15,7 @@ export function ProductModal({ item, onClose, onAddToCart }: ProductModalProps) 
   const [quantity, setQuantity] = useState(1);
   const [notes, setNotes] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [activePhotoIndex, setActivePhotoIndex] = useState(0);
 
   useEffect(() => {
     if (!item) return;
@@ -30,6 +31,7 @@ export function ProductModal({ item, onClose, onAddToCart }: ProductModalProps) 
     setQuantity(1);
     setNotes('');
     setErrorMsg('');
+    setActivePhotoIndex(0);
   }, [item]);
 
   const selectedOptions = useMemo<SelectedOption[]>(() => {
@@ -54,6 +56,18 @@ export function ProductModal({ item, onClose, onAddToCart }: ProductModalProps) 
   }, [item, selectedByGroup]);
 
   if (!item) return null;
+
+  const allPhotos = Array.from(
+    new Set(
+      [item.imageUrl, ...(item.galleryUrls || [])]
+        .map((u) => (u || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const activePhoto =
+    allPhotos.length > 0
+      ? allPhotos[Math.min(activePhotoIndex, allPhotos.length - 1)]
+      : item.imageUrl;
 
   const extrasTotal = selectedOptions.reduce((sum, opt) => sum + opt.priceDelta, 0);
   const unitPrice = item.price + extrasTotal;
@@ -117,12 +131,12 @@ export function ProductModal({ item, onClose, onAddToCart }: ProductModalProps) 
         {/* Header image */}
         <div className="relative aspect-[16/9] w-full shrink-0 bg-[#120c0a]">
           <ProductImage
-            src={item.imageUrl}
+            src={activePhoto}
             alt={item.name}
             categoryId={item.categoryId}
             className="w-full h-full"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#16100e] via-transparent to-black/30" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#16100e] via-transparent to-black/30 pointer-events-none" />
           <button
             onClick={onClose}
             aria-label="Fechar detalhes do item"
@@ -130,7 +144,59 @@ export function ProductModal({ item, onClose, onAddToCart }: ProductModalProps) 
           >
             <X className="w-5 h-5" />
           </button>
+
+          {allPhotos.length > 1 && (
+            <>
+              <button
+                type="button"
+                aria-label="Foto anterior"
+                onClick={() =>
+                  setActivePhotoIndex((idx) => (idx - 1 + allPhotos.length) % allPhotos.length)
+                }
+                className="absolute left-3 top-1/2 -translate-y-1/2 h-9 w-9 rounded-full bg-black/60 hover:bg-black/85 text-white flex items-center justify-center backdrop-blur-sm cursor-pointer"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                aria-label="Próxima foto"
+                onClick={() =>
+                  setActivePhotoIndex((idx) => (idx + 1) % allPhotos.length)
+                }
+                className="absolute right-3 top-1/2 -translate-y-1/2 h-9 w-9 rounded-full bg-black/60 hover:bg-black/85 text-white flex items-center justify-center backdrop-blur-sm cursor-pointer"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+              <div className="absolute bottom-2.5 right-3 px-2.5 py-1 rounded-full bg-black/70 text-[11px] font-mono text-[#faf7f2]">
+                {Math.min(activePhotoIndex, allPhotos.length - 1) + 1}/{allPhotos.length}
+              </div>
+            </>
+          )}
         </div>
+
+        {allPhotos.length > 1 && (
+          <div className="flex items-center gap-2 px-5 pt-2.5 pb-1 overflow-x-auto no-scrollbar shrink-0">
+            {allPhotos.map((photoUrl, idx) => (
+              <button
+                key={`${photoUrl}-${idx}`}
+                type="button"
+                onClick={() => setActivePhotoIndex(idx)}
+                className={`w-14 h-10 rounded-lg overflow-hidden border shrink-0 cursor-pointer transition-all ${
+                  idx === Math.min(activePhotoIndex, allPhotos.length - 1)
+                    ? 'border-[#eab308] ring-1 ring-[#eab308]'
+                    : 'border-[#312520] opacity-70 hover:opacity-100'
+                }`}
+              >
+                <ProductImage
+                  src={photoUrl}
+                  alt={`${item.name} ${idx + 1}`}
+                  categoryId={item.categoryId}
+                  className="w-full h-full"
+                />
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Scrollable body */}
         <div className="flex-1 overflow-y-auto px-5 pb-6 pt-2 space-y-6">

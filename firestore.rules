@@ -78,8 +78,8 @@ service cloud.firestore {
         isOptionalString(data, 'heroTitle', 120) &&
         isOptionalString(data, 'heroSubtitle', 240) &&
         isOptionalNumber(data, 'heroPrice', 0, 10000) &&
-        isOptionalString(data, 'heroBannerUrl', 500) &&
-        isOptionalString(data, 'logoUrl', 500) &&
+        isOptionalString(data, 'heroBannerUrl', 180000) &&
+        isOptionalString(data, 'logoUrl', 180000) &&
         data.updatedAt == request.time;
     }
 
@@ -101,7 +101,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'categoryId', 'name', 'description', 'price', 'available', 'featured', 'order', 'updatedAt']) &&
         data.keys().hasOnly([
           'id', 'categoryId', 'name', 'description', 'price', 'originalPrice',
-          'imageUrl', 'available', 'featured', 'popularLabel', 'order',
+          'imageUrl', 'galleryUrls', 'available', 'featured', 'popularLabel', 'order',
           'optionGroups', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -110,7 +110,11 @@ service cloud.firestore {
         data.description is string && data.description.size() <= 360 &&
         data.price is number && data.price >= 0 && data.price <= 10000 &&
         isOptionalNumber(data, 'originalPrice', 0, 10000) &&
-        isOptionalString(data, 'imageUrl', 500) &&
+        isOptionalString(data, 'imageUrl', 180000) &&
+        (!('galleryUrls' in data) || (
+          data.galleryUrls is list && data.galleryUrls.size() <= 8 &&
+          (data.galleryUrls.size() == 0 || (data.galleryUrls[0] is string && data.galleryUrls[0].size() <= 180000))
+        )) &&
         data.available is bool &&
         data.featured is bool &&
         isOptionalString(data, 'popularLabel', 40) &&
@@ -228,7 +232,7 @@ service cloud.firestore {
         incoming().id == existing().id &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'categoryId', 'name', 'description', 'price', 'originalPrice',
-          'imageUrl', 'available', 'featured', 'popularLabel', 'order',
+          'imageUrl', 'galleryUrls', 'available', 'featured', 'popularLabel', 'order',
           'optionGroups', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(itemId);

@@ -374,7 +374,25 @@ async function startServer() {
         return;
       }
 
-      const buffer = Buffer.isBuffer(req.body) ? req.body : null;
+      let buffer: Buffer | null = Buffer.isBuffer(req.body) ? req.body : null;
+      let folderInput = '';
+      if (!buffer && req.body && typeof req.body === 'object') {
+        const bodyObj = req.body as { imageBase64?: unknown; folder?: unknown };
+        if (typeof bodyObj.imageBase64 === 'string') {
+          const rawB64 = bodyObj.imageBase64.trim();
+          const cleaned = rawB64.includes(',') ? rawB64.slice(rawB64.indexOf(',') + 1) : rawB64;
+          if (cleaned) {
+            const decoded = Buffer.from(cleaned, 'base64');
+            if (decoded.length <= 4 * 1024 * 1024) {
+              buffer = decoded;
+            }
+          }
+        }
+        if (typeof bodyObj.folder === 'string') {
+          folderInput = bodyObj.folder.trim().toLowerCase();
+        }
+      }
+
       if (!buffer || buffer.length < 12) {
         res.status(400).json({ error: 'Imagem vazia ou inválida.' });
         return;
@@ -412,7 +430,7 @@ async function startServer() {
         return;
       }
 
-      const rawFolder = String(req.headers['x-upload-folder'] || 'products').toLowerCase();
+      const rawFolder = folderInput || String(req.headers['x-upload-folder'] || 'products').toLowerCase();
       const folder = rawFolder === 'branding' ? 'branding' : 'products';
       const pathname = `roberts-grill/${folder}/${Date.now()}-${crypto
         .randomBytes(6)
@@ -426,26 +444,22 @@ async function startServer() {
           token: blobToken,
         });
         res.json({ url: blob.url, provider: 'vercel-blob' });
-      } catch (err) {
-        const rawMsg = err instanceof Error ? err.message.toLowerCase() : '';
-        if (rawMsg.includes('private')) {
-          try {
-            const privateBlob = await put(pathname, buffer, {
-              access: 'private',
-              contentType: detectedMime,
-              addRandomSuffix: true,
-              token: blobToken,
-            });
-            res.json({
-              url: `/api/media?p=${encodeURIComponent(privateBlob.pathname)}`,
-              provider: 'vercel-blob-private',
-            });
-            return;
-          } catch {
-            // Fall through
-          }
+      } catch {
+        try {
+          const privateBlob = await put(pathname, buffer, {
+            access: 'private',
+            contentType: detectedMime,
+            addRandomSuffix: true,
+            token: blobToken,
+          });
+          res.json({
+            url: `/api/media?p=${encodeURIComponent(privateBlob.pathname)}`,
+            provider: 'vercel-blob-private',
+          });
+          return;
+        } catch {
+          res.status(500).json({ code: 'BLOB_UPLOAD_FAILED', error: 'Falha ao salvar imagem no Vercel Blob.' });
         }
-        res.status(500).json({ error: 'Falha ao salvar imagem no Vercel Blob.' });
       }
     }
   );
@@ -503,13 +517,17 @@ async function startServer() {
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message.toLowerCase() : '';
-        if (msg.includes('private')) {
+        if (msg.includes('not found') || msg.includes('404')) {
+          res.json({ exists: false });
+          return;
+        }
+        try {
           result = await get('roberts-grill/catalog-v1.json', {
             access: 'private',
             useCache: false,
             token: blobToken,
           });
-        } else {
+        } catch {
           res.json({ exists: false });
           return;
         }
@@ -563,24 +581,19 @@ async function startServer() {
         token: blobToken,
       });
       res.json({ ok: true, updatedAtMs: payload.updatedAtMs });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message.toLowerCase() : '';
-      if (msg.includes('private')) {
-        try {
-          await put('roberts-grill/catalog-v1.json', jsonStr, {
-            access: 'private',
-            contentType: 'application/json',
-            addRandomSuffix: false,
-            allowOverwrite: true,
-            token: blobToken,
-          });
-          res.json({ ok: true, updatedAtMs: payload.updatedAtMs });
-          return;
-        } catch {
-          // fall through
-        }
+    } catch {
+      try {
+        await put('roberts-grill/catalog-v1.json', jsonStr, {
+          access: 'private',
+          contentType: 'application/json',
+          addRandomSuffix: false,
+          allowOverwrite: true,
+          token: blobToken,
+        });
+        res.json({ ok: true, updatedAtMs: payload.updatedAtMs });
+      } catch {
+        res.status(500).json({ error: 'Falha ao salvar catálogo na nuvem.' });
       }
-      res.status(500).json({ error: 'Falha ao salvar catálogo na nuvem.' });
     }
   });
 

@@ -74,10 +74,10 @@ export function AdminSettings({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if ((form.heroBannerUrl || '').length > 500 || (form.logoUrl || '').length > 500) {
+    if ((form.heroBannerUrl || '').length > 180000 || (form.logoUrl || '').length > 180000) {
       setFeedback({
         type: 'error',
-        text: 'A URL da imagem do banner ou da logo ultrapassa 500 caracteres. Use o botão Upload.',
+        text: 'A imagem selecionada ficou muito grande. Tente enviar outra imagem.',
       });
       return;
     }
@@ -378,7 +378,7 @@ export function AdminSettings({
                     {uploadingField === 'banner' ? 'Enviando...' : 'Upload'}
                     <input
                       type="file"
-                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      accept="image/*"
                       disabled={uploadingField !== null}
                       onChange={(e) => handleUpload(e, 'banner')}
                       className="hidden"
@@ -428,7 +428,7 @@ export function AdminSettings({
                   {uploadingField === 'logo' ? 'Enviando...' : 'Upload'}
                   <input
                     type="file"
-                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    accept="image/*"
                     disabled={uploadingField !== null}
                     onChange={(e) => handleUpload(e, 'logo')}
                     className="hidden"
