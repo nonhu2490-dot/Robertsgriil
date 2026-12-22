@@ -32,7 +32,8 @@ export function AdminMenu({
   const [newCatName, setNewCatName] = useState('');
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [feedback, setFeedback] = useState('');
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [modalFeedback, setModalFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const visibleItems =
     selectedCat === 'all'
@@ -41,6 +42,7 @@ export function AdminMenu({
 
   const openNewItem = () => {
     setIsNewItem(true);
+    setModalFeedback(null);
     setEditingItem({
       id: `item-${Date.now()}`,
       categoryId: categories[0]?.id || 'espetinhos',
@@ -69,20 +71,28 @@ export function AdminMenu({
       active: true,
     });
     setNewCatName('');
-    setFeedback(`Categoria "${clean}" salva.`);
+    setFeedback({ type: 'success', text: `Categoria "${clean}" salva.` });
   };
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !editingItem) return;
     setUploading(true);
-    setFeedback('');
+    setModalFeedback(null);
     try {
       const url = await onUploadFile(file, 'products');
-      setEditingItem({ ...editingItem, imageUrl: url });
-      setFeedback('Foto enviada com sucesso para o Firebase Storage.');
-    } catch {
-      setFeedback('Não foi possível enviar a foto para o Storage. Você pode escolher uma das fotos prontas ou informar uma URL.');
+      setEditingItem((prev) => (prev ? { ...prev, imageUrl: url } : prev));
+      setModalFeedback({
+        type: 'success',
+        text: 'Foto enviada! Clique em "Salvar produto" para publicar para todos os clientes.',
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível enviar a foto agora. Tente outra imagem ou informe uma URL.';
+      setModalFeedback({ type: 'error', text: msg });
     } finally {
       setUploading(false);
     }
@@ -91,14 +101,25 @@ export function AdminMenu({
   const handleSaveItem = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingItem || !editingItem.name.trim()) return;
+    if ((editingItem.imageUrl || '').length > 500) {
+      setModalFeedback({
+        type: 'error',
+        text: 'A URL da imagem é muito longa (máximo 500 caracteres). Use o botão Upload.',
+      });
+      return;
+    }
     setSaving(true);
-    setFeedback('');
+    setModalFeedback(null);
+    setFeedback(null);
     try {
       await onSaveMenuItem(editingItem);
-      setFeedback(`"${editingItem.name}" salvo com sucesso.`);
+      setFeedback({ type: 'success', text: `"${editingItem.name}" salvo com sucesso.` });
       setEditingItem(null);
     } catch {
-      setFeedback('Erro ao salvar produto.');
+      setModalFeedback({
+        type: 'error',
+        text: 'Erro ao salvar produto. Verifique se sua conta de administrador está conectada.',
+      });
     } finally {
       setSaving(false);
     }
@@ -126,8 +147,14 @@ export function AdminMenu({
       </div>
 
       {feedback && (
-        <p className="text-xs font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-4 py-3">
-          {feedback}
+        <p
+          className={`text-xs font-medium rounded-xl px-4 py-3 border ${
+            feedback.type === 'error'
+              ? 'text-red-300 bg-red-500/10 border-red-500/30'
+              : 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
+          }`}
+        >
+          {feedback.text}
         </p>
       )}
 
@@ -240,6 +267,7 @@ export function AdminMenu({
                     <button
                       onClick={() => {
                         setIsNewItem(false);
+                        setModalFeedback(null);
                         setEditingItem({ ...item });
                       }}
                       title="Editar item"
@@ -388,37 +416,74 @@ export function AdminMenu({
               />
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <label className="block text-xs font-medium text-[#d6ccc2]">
-                Foto do produto (upload direto no Firebase Storage ou galeria)
+                Foto do produto (envio automático para Vercel Blob)
               </label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={editingItem.imageUrl || ''}
-                  onChange={(e) =>
-                    setEditingItem({ ...editingItem, imageUrl: e.target.value })
-                  }
-                  placeholder="URL da imagem..."
-                  className="flex-1 h-10 rounded-xl bg-[#1d1512] border border-[#312520] px-3 text-xs text-[#faf7f2] focus:outline-none focus:border-[#eab308]"
-                />
-                <label className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl bg-[#211815] hover:bg-[#2c211d] border border-[#3a2c26] text-xs font-semibold text-[#eab308] cursor-pointer whitespace-nowrap">
-                  <Upload className="w-3.5 h-3.5" />
-                  {uploading ? 'Enviando...' : 'Upload'}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleImageUpload}
-                    className="hidden"
+
+              <div className="flex items-start gap-3">
+                <div className="w-24 h-[72px] rounded-xl overflow-hidden bg-[#120c0a] border border-[#312520] shrink-0">
+                  <ProductImage
+                    src={editingItem.imageUrl}
+                    alt={editingItem.name || 'Prévia do produto'}
+                    categoryId={editingItem.categoryId}
+                    className="w-full h-full"
                   />
-                </label>
+                </div>
+                <div className="flex-1 space-y-2 min-w-0">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={editingItem.imageUrl || ''}
+                      onChange={(e) =>
+                        setEditingItem({ ...editingItem, imageUrl: e.target.value })
+                      }
+                      placeholder="URL da imagem ou clique em Upload..."
+                      className="flex-1 min-w-0 h-10 rounded-xl bg-[#1d1512] border border-[#312520] px-3 text-xs text-[#faf7f2] focus:outline-none focus:border-[#eab308]"
+                    />
+                    <label
+                      className={`inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl bg-[#211815] hover:bg-[#2c211d] border border-[#3a2c26] text-xs font-semibold text-[#eab308] whitespace-nowrap ${
+                        uploading ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                      }`}
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      {uploading ? 'Enviando...' : 'Upload'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/gif"
+                        disabled={uploading}
+                        onChange={handleImageUpload}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                  <p className="text-[11px] text-[#9c8f85]">
+                    Fotos do celular são otimizadas automaticamente para abrir rápido para todos os clientes.
+                  </p>
+                </div>
               </div>
+
+              {modalFeedback && (
+                <p
+                  className={`text-xs font-medium rounded-xl px-3.5 py-2.5 border leading-relaxed ${
+                    modalFeedback.type === 'error'
+                      ? 'text-red-300 bg-red-500/10 border-red-500/30'
+                      : 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
+                  }`}
+                >
+                  {modalFeedback.text}
+                </p>
+              )}
+
               <div className="flex flex-wrap gap-1.5">
                 {IMAGE_PRESET_OPTIONS.map((preset) => (
                   <button
                     key={preset.url}
                     type="button"
-                    onClick={() => setEditingItem({ ...editingItem, imageUrl: preset.url })}
+                    onClick={() => {
+                      setModalFeedback(null);
+                      setEditingItem({ ...editingItem, imageUrl: preset.url });
+                    }}
                     className={`px-2.5 py-1 rounded-md text-[11px] border cursor-pointer ${
                       editingItem.imageUrl === preset.url
                         ? 'border-[#eab308] text-[#eab308] bg-[#2a1d14]'

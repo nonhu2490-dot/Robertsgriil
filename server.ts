@@ -4,6 +4,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { put } from '@vercel/blob';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -263,6 +264,118 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.post(
+    '/api/upload',
+    express.raw({ type: 'image/*', limit: '4.5mb' }),
+    async (req: Request, res: Response) => {
+      const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+      if (!blobToken) {
+        res.status(503).json({
+          code: 'BLOB_NOT_CONFIGURED',
+          error: 'BLOB_READ_WRITE_TOKEN não está configurado neste servidor.',
+        });
+        return;
+      }
+
+      const authHeader = req.headers.authorization || '';
+      const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      let authorized = Boolean(token && verifySessionToken(token));
+
+      if (!authorized && token) {
+        try {
+          const cfg = JSON.parse(
+            fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8')
+          ) as { apiKey?: string; projectId?: string; firestoreDatabaseId?: string };
+          if (cfg.apiKey) {
+            const lookup = await fetch(
+              `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cfg.apiKey)}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ idToken: token }),
+              }
+            );
+            if (lookup.ok) {
+              const data = (await lookup.json()) as {
+                users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+              };
+              const user = data.users?.[0];
+              if (
+                user?.emailVerified === true &&
+                (user.email || '').toLowerCase() === 'nonhu2490@gmail.com'
+              ) {
+                authorized = true;
+              }
+            }
+          }
+        } catch {
+          authorized = false;
+        }
+      }
+
+      if (!authorized) {
+        res.status(401).json({ error: 'Sessão administrativa necessária para enviar fotos.' });
+        return;
+      }
+
+      const buffer = Buffer.isBuffer(req.body) ? req.body : null;
+      if (!buffer || buffer.length < 12) {
+        res.status(400).json({ error: 'Imagem vazia ou inválida.' });
+        return;
+      }
+
+      let detectedMime: string | null = null;
+      let ext = 'jpg';
+      if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+        detectedMime = 'image/jpeg';
+        ext = 'jpg';
+      } else if (
+        buffer[0] === 0x89 &&
+        buffer[1] === 0x50 &&
+        buffer[2] === 0x4e &&
+        buffer[3] === 0x47
+      ) {
+        detectedMime = 'image/png';
+        ext = 'png';
+      } else if (
+        buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+      ) {
+        detectedMime = 'image/webp';
+        ext = 'webp';
+      } else if (
+        buffer.subarray(0, 6).toString('ascii') === 'GIF87a' ||
+        buffer.subarray(0, 6).toString('ascii') === 'GIF89a'
+      ) {
+        detectedMime = 'image/gif';
+        ext = 'gif';
+      }
+
+      if (!detectedMime) {
+        res.status(400).json({ error: 'Envie uma imagem JPG, PNG, WebP ou GIF válida.' });
+        return;
+      }
+
+      const rawFolder = String(req.headers['x-upload-folder'] || 'products').toLowerCase();
+      const folder = rawFolder === 'branding' ? 'branding' : 'products';
+      const pathname = `roberts-grill/${folder}/${Date.now()}-${crypto
+        .randomBytes(6)
+        .toString('hex')}.${ext}`;
+
+      try {
+        const blob = await put(pathname, buffer, {
+          access: 'public',
+          contentType: detectedMime,
+          addRandomSuffix: true,
+          token: blobToken,
+        });
+        res.json({ url: blob.url, provider: 'vercel-blob' });
+      } catch {
+        res.status(500).json({ error: 'Falha ao salvar imagem no Vercel Blob.' });
+      }
+    }
+  );
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -273,6 +386,34 @@ async function startServer() {
       },
       appType: 'spa',
     });
+
+    // Vite 8 injects /@vite/client in middlewareMode even with hmr: false and ws: false,
+    // causing an unhandled WebSocket rejection against port 24678 in proxied previews.
+    // Keep all exported style/HMR helpers intact while skipping the disabled socket connect.
+    app.get('/@vite/client', async (_req: Request, res: Response, next: NextFunction) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) {
+          next();
+          return;
+        }
+        const patched = result.code
+          .replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '/* HMR WebSocket disabled in middleware mode */'
+          )
+          .replace(
+            'ws.send(JSON.stringify(data));',
+            'ws?.readyState === 1 && ws.send(JSON.stringify(data));'
+          );
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(patched);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');

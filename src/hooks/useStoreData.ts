@@ -15,11 +15,13 @@ import {
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import {
+  auth,
   db,
   handleFirestoreError,
   OperationType,
   storage,
 } from '../firebase';
+import { prepareImageForUpload } from '../utils/image';
 import {
   DEFAULT_CATEGORIES,
   DEFAULT_MENU_ITEMS,
@@ -33,7 +35,7 @@ import type {
   StoreSettings,
 } from '../types';
 
-export function useStoreData(canWriteCloud = false) {
+export function useStoreData(canWriteCloud = false, serverToken?: string | null) {
   const [settings, setSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
   const [categories, setCategories] = useState<Category[]>(DEFAULT_CATEGORIES);
   const [menuItems, setMenuItems] = useState<MenuItem[]>(DEFAULT_MENU_ITEMS);
@@ -400,15 +402,66 @@ export function useStoreData(canWriteCloud = false) {
     [canWriteCloud, neighborhoods]
   );
 
-  const uploadMediaFile = useCallback(async (file: File, folder = 'products'): Promise<string> => {
-    const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const storagePath = `roberts-grill/${folder}/${Date.now()}-${Math.random()
-      .toString(36)
-      .slice(2, 8)}.${ext}`;
-    const fileRef = ref(storage, storagePath);
-    await uploadBytes(fileRef, file);
-    return getDownloadURL(fileRef);
-  }, []);
+  const uploadMediaFile = useCallback(
+    async (file: File, folder = 'products'): Promise<string> => {
+      const prepared = await prepareImageForUpload(file);
+
+      let bearerToken = '';
+      if (auth.currentUser) {
+        try {
+          bearerToken = await auth.currentUser.getIdToken();
+        } catch {
+          bearerToken = '';
+        }
+      }
+      if (!bearerToken && serverToken) {
+        bearerToken = serverToken;
+      }
+
+      // 1. Upload via Vercel Blob API (public global CDN URL visible to every customer)
+      if (bearerToken) {
+        const res = await fetch('/api/upload', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${bearerToken}`,
+            'Content-Type': prepared.contentType,
+            'x-upload-folder': folder,
+          },
+          body: prepared.blob,
+        });
+
+        const data = (await res.json().catch(() => ({}))) as {
+          url?: string;
+          code?: string;
+          error?: string;
+        };
+
+        if (res.ok && data.url) {
+          return data.url;
+        }
+
+        // Only fall back to Firebase Storage if Vercel Blob isn't configured in this env
+        if (res.status !== 503 && data.code !== 'BLOB_NOT_CONFIGURED') {
+          throw new Error(data.error || 'Não foi possível enviar a imagem para a Vercel Blob.');
+        }
+      }
+
+      // 2. Fallback to Firebase Storage (only when signed in with Firebase Auth)
+      if (auth.currentUser) {
+        const storagePath = `roberts-grill/${folder}/${Date.now()}-${Math.random()
+          .toString(36)
+          .slice(2, 8)}.${prepared.extension}`;
+        const fileRef = ref(storage, storagePath);
+        await uploadBytes(fileRef, prepared.blob, { contentType: prepared.contentType });
+        return getDownloadURL(fileRef);
+      }
+
+      throw new Error(
+        'Para enviar fotos da galeria e aparecer para todos os clientes, confirme que o Vercel Blob está conectado (BLOB_READ_WRITE_TOKEN) ou entre com Google.'
+      );
+    },
+    [serverToken]
+  );
 
   return {
     settings,

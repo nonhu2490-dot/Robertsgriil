@@ -50,7 +50,7 @@ export default function App() {
     saveNeighborhood,
     batchUpdateNeighborhoodFees,
     uploadMediaFile,
-  } = useStoreData(Boolean(authUser));
+  } = useStoreData(Boolean(authUser), serverSession?.token);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<string>('all');

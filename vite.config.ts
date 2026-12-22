@@ -102,6 +102,20 @@ export default defineConfig(() => {
                 },
               },
             },
+            {
+              urlPattern: /^https:\/\/[a-z0-9-]+\.public\.blob\.vercel-storage\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'roberts-grill-blob-images',
+                expiration: {
+                  maxEntries: 120,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
           ],
         },
         devOptions: {

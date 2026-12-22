@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { CheckCircle2, Save, Upload } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Save, Upload } from 'lucide-react';
 import { IMAGE_PRESET_OPTIONS } from '../../data/seedData';
 import type { StoreSettings } from '../../types';
+import { ProductImage } from '../ProductImage';
 
 interface AdminSettingsProps {
   settings: StoreSettings;
@@ -28,7 +29,7 @@ export function AdminSettings({
   const [paymentText, setPaymentText] = useState(settings.paymentMethods.join('\n'));
   const [saving, setSaving] = useState(false);
   const [uploadingField, setUploadingField] = useState<'logo' | 'banner' | null>(null);
-  const [feedback, setFeedback] = useState('');
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const toggleClosedDay = (dayId: number) => {
     setForm((prev) => ({
@@ -44,18 +45,28 @@ export function AdminSettings({
     field: 'logo' | 'banner'
   ) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setUploadingField(field);
-    setFeedback('');
+    setFeedback(null);
     try {
       const url = await onUploadFile(file, 'branding');
       setForm((prev) => ({
         ...prev,
         [field === 'logo' ? 'logoUrl' : 'heroBannerUrl']: url,
       }));
-      setFeedback('Imagem enviada com sucesso!');
-    } catch {
-      setFeedback('Não foi possível enviar a imagem ao Storage. Você pode usar uma URL ou uma foto pronta.');
+      setFeedback({
+        type: 'success',
+        text: 'Imagem enviada! Clique em "Salvar alterações" para publicar.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível enviar a imagem agora.',
+      });
     } finally {
       setUploadingField(null);
     }
@@ -63,8 +74,15 @@ export function AdminSettings({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if ((form.heroBannerUrl || '').length > 500 || (form.logoUrl || '').length > 500) {
+      setFeedback({
+        type: 'error',
+        text: 'A URL da imagem do banner ou da logo ultrapassa 500 caracteres. Use o botão Upload.',
+      });
+      return;
+    }
     setSaving(true);
-    setFeedback('');
+    setFeedback(null);
     try {
       const methods = paymentText
         .split('\n')
@@ -74,7 +92,15 @@ export function AdminSettings({
         ...form,
         paymentMethods: methods.length > 0 ? methods : ['PIX', 'Dinheiro'],
       });
-      setFeedback('Configurações da loja salvas com sucesso no Firebase.');
+      setFeedback({
+        type: 'success',
+        text: 'Configurações da loja salvas com sucesso.',
+      });
+    } catch {
+      setFeedback({
+        type: 'error',
+        text: 'Erro ao salvar configurações.',
+      });
     } finally {
       setSaving(false);
     }
@@ -103,9 +129,19 @@ export function AdminSettings({
       </div>
 
       {feedback && (
-        <p className="flex items-center gap-2 text-xs font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-4 py-3">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          {feedback}
+        <p
+          className={`flex items-center gap-2 text-xs font-medium rounded-xl px-4 py-3 border ${
+            feedback.type === 'error'
+              ? 'text-red-300 bg-red-500/10 border-red-500/30'
+              : 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
+          }`}
+        >
+          {feedback.type === 'error' ? (
+            <AlertCircle className="w-4 h-4 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          )}
+          {feedback.text}
         </p>
       )}
 
@@ -316,47 +352,89 @@ export function AdminSettings({
 
           <div className="sm:col-span-3 space-y-2">
             <label className="block text-xs font-medium text-[#d6ccc2]">Imagem do banner</label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={form.heroBannerUrl || ''}
-                onChange={(e) => setForm({ ...form, heroBannerUrl: e.target.value })}
-                className="flex-1 h-10 rounded-xl bg-[#1d1512] border border-[#312520] px-3 text-xs text-[#faf7f2]"
-              />
-              <label className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl bg-[#211815] border border-[#3a2c26] text-xs font-semibold text-[#eab308] cursor-pointer whitespace-nowrap">
-                <Upload className="w-3.5 h-3.5" />
-                {uploadingField === 'banner' ? 'Enviando...' : 'Upload'}
-                <input type="file" accept="image/*" onChange={(e) => handleUpload(e, 'banner')} className="hidden" />
-              </label>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {IMAGE_PRESET_OPTIONS.map((p) => (
-                <button
-                  key={p.url}
-                  type="button"
-                  onClick={() => setForm({ ...form, heroBannerUrl: p.url })}
-                  className="px-2.5 py-1 rounded-md border border-[#312520] text-[11px] text-[#a6998f] hover:text-white cursor-pointer"
-                >
-                  {p.label}
-                </button>
-              ))}
+            <div className="flex items-start gap-3">
+              <div className="w-24 h-16 rounded-xl overflow-hidden bg-[#120c0a] border border-[#312520] shrink-0">
+                <ProductImage
+                  src={form.heroBannerUrl}
+                  alt="Prévia do banner"
+                  categoryId="espetinhos"
+                  className="w-full h-full"
+                />
+              </div>
+              <div className="flex-1 space-y-2 min-w-0">
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={form.heroBannerUrl || ''}
+                    onChange={(e) => setForm({ ...form, heroBannerUrl: e.target.value })}
+                    className="flex-1 min-w-0 h-10 rounded-xl bg-[#1d1512] border border-[#312520] px-3 text-xs text-[#faf7f2]"
+                  />
+                  <label
+                    className={`inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl bg-[#211815] hover:bg-[#2c211d] border border-[#3a2c26] text-xs font-semibold text-[#eab308] whitespace-nowrap ${
+                      uploadingField !== null ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                    }`}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    {uploadingField === 'banner' ? 'Enviando...' : 'Upload'}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      disabled={uploadingField !== null}
+                      onChange={(e) => handleUpload(e, 'banner')}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {IMAGE_PRESET_OPTIONS.map((p) => (
+                    <button
+                      key={p.url}
+                      type="button"
+                      onClick={() => setForm({ ...form, heroBannerUrl: p.url })}
+                      className="px-2.5 py-1 rounded-md border border-[#312520] text-[11px] text-[#a6998f] hover:text-white cursor-pointer"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
 
           <div className="sm:col-span-3 space-y-2">
             <label className="block text-xs font-medium text-[#d6ccc2]">Logo da loja</label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={form.logoUrl || ''}
-                onChange={(e) => setForm({ ...form, logoUrl: e.target.value })}
-                className="flex-1 h-10 rounded-xl bg-[#1d1512] border border-[#312520] px-3 text-xs text-[#faf7f2]"
-              />
-              <label className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl bg-[#211815] border border-[#3a2c26] text-xs font-semibold text-[#eab308] cursor-pointer whitespace-nowrap">
-                <Upload className="w-3.5 h-3.5" />
-                {uploadingField === 'logo' ? 'Enviando...' : 'Upload'}
-                <input type="file" accept="image/*" onChange={(e) => handleUpload(e, 'logo')} className="hidden" />
-              </label>
+            <div className="flex items-start gap-3">
+              <div className="w-16 h-16 rounded-xl overflow-hidden bg-[#120c0a] border border-[#312520] shrink-0">
+                <ProductImage
+                  src={form.logoUrl}
+                  alt="Prévia da logo"
+                  categoryId="espetinhos"
+                  className="w-full h-full"
+                />
+              </div>
+              <div className="flex-1 flex gap-2 min-w-0">
+                <input
+                  type="text"
+                  value={form.logoUrl || ''}
+                  onChange={(e) => setForm({ ...form, logoUrl: e.target.value })}
+                  className="flex-1 min-w-0 h-10 rounded-xl bg-[#1d1512] border border-[#312520] px-3 text-xs text-[#faf7f2]"
+                />
+                <label
+                  className={`inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl bg-[#211815] hover:bg-[#2c211d] border border-[#3a2c26] text-xs font-semibold text-[#eab308] whitespace-nowrap ${
+                    uploadingField !== null ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {uploadingField === 'logo' ? 'Enviando...' : 'Upload'}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    disabled={uploadingField !== null}
+                    onChange={(e) => handleUpload(e, 'logo')}
+                    className="hidden"
+                  />
+                </label>
+              </div>
             </div>
           </div>
 

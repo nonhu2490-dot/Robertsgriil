@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Coffee, Flame, UtensilsCrossed } from 'lucide-react';
 
 interface ProductImageProps {
@@ -10,6 +10,10 @@ interface ProductImageProps {
 
 export function ProductImage({ src, alt, categoryId, className = '' }: ProductImageProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (!src || failed) {
     const Icon =
