@@ -2,7 +2,7 @@ import type { ServerResponse } from 'http';
 import { Readable } from 'stream';
 import type { ReadableStream as NodeReadableStream } from 'stream/web';
 import { get } from '@vercel/blob';
-import { resolveBlobToken, sendJson, type VercelRequest } from './admin/_auth.js';
+import { getBlobTokenOption, hasBlobAuth, sendJson, type VercelRequest } from './admin/_auth.js';
 
 const SAFE_MEDIA_PATH = /^roberts-grill\/(products|branding)\/[a-zA-Z0-9._-]+$/;
 const ALLOWED_IMAGE_MIME = new Set([
@@ -18,8 +18,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     return;
   }
 
-  const blobToken = resolveBlobToken();
-  if (!blobToken) {
+  if (!hasBlobAuth()) {
     res.statusCode = 404;
     res.end();
     return;
@@ -39,16 +38,19 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     return;
   }
 
+  const tokenOpt = getBlobTokenOption();
+
   try {
     let result = null;
-    try {
-      result = await get(pathname, { access: 'private', token: blobToken });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message.toLowerCase() : '';
-      if (msg.includes('public')) {
-        result = await get(pathname, { access: 'public', token: blobToken });
-      } else {
-        throw err;
+    for (const access of ['private', 'public'] as const) {
+      try {
+        const candidate = await get(pathname, { access, ...tokenOpt });
+        if (candidate && candidate.statusCode === 200 && candidate.stream) {
+          result = candidate;
+          break;
+        }
+      } catch {
+        // Try next access level
       }
     }
 

@@ -546,7 +546,8 @@ export function AdminMenu({
                 </label>
                 <input
                   type="number"
-                  step="0.50"
+                  inputMode="decimal"
+                  step="0.01"
                   min="0"
                   required
                   value={editingItem.price}
@@ -565,7 +566,8 @@ export function AdminMenu({
                 </label>
                 <input
                   type="number"
-                  step="0.50"
+                  inputMode="decimal"
+                  step="0.01"
                   min="0"
                   value={editingItem.originalPrice || ''}
                   onChange={(e) =>

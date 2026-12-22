@@ -166,7 +166,8 @@ export function generateOrderCode(): string {
 
 export function buildWhatsAppOrderMessage(
   order: Omit<Order, 'id' | 'createdAt' | 'updatedAt'>,
-  settings: StoreSettings
+  settings: StoreSettings,
+  options?: { pixPaidNotice?: boolean }
 ): string {
   const header =
     settings.whatsappHeaderMessage?.trim() ||
@@ -210,6 +211,9 @@ export function buildWhatsAppOrderMessage(
   }
   lines.push(`*Bairro:* ${order.neighborhoodName}`);
   lines.push(`*Pagamento:* ${order.paymentMethod}`);
+  if (options?.pixPaidNotice) {
+    lines.push('*Status PIX:* Pagamento efetuado (comprovante em anexo abaixo)');
+  }
   if (order.changeFor) {
     lines.push(`*Troco para:* ${order.changeFor}`);
   }
@@ -217,7 +221,10 @@ export function buildWhatsAppOrderMessage(
     lines.push(`*Observações:* ${order.notes}`);
   }
 
-  if (settings.whatsappFooterMessage?.trim()) {
+  if (options?.pixPaidNotice) {
+    lines.push('');
+    lines.push('Estou enviando o comprovante do PIX logo abaixo para confirmar meu pedido!');
+  } else if (settings.whatsappFooterMessage?.trim()) {
     lines.push('');
     lines.push(settings.whatsappFooterMessage.trim());
   }
@@ -227,10 +234,11 @@ export function buildWhatsAppOrderMessage(
 
 export function buildWhatsAppOrderUrl(
   order: Omit<Order, 'id' | 'createdAt' | 'updatedAt'>,
-  settings: StoreSettings
+  settings: StoreSettings,
+  options?: { pixPaidNotice?: boolean }
 ): string {
   const digits = settings.whatsappNumber.replace(/\D/g, '') || '5569992213051';
-  const text = buildWhatsAppOrderMessage(order, settings);
+  const text = buildWhatsAppOrderMessage(order, settings, options);
   return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
 }
 

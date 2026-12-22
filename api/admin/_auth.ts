@@ -57,6 +57,19 @@ export function resolveBlobToken(): string {
   return raw.replace(/^BLOB_READ_WRITE_TOKEN=/i, '').replace(/^Bearer\s+/i, '').trim();
 }
 
+export function hasBlobAuth(): boolean {
+  if (resolveBlobToken()) return true;
+  return Boolean(
+    cleanEnvValue(process.env.VERCEL_OIDC_TOKEN) &&
+      cleanEnvValue(process.env.BLOB_STORE_ID)
+  );
+}
+
+export function getBlobTokenOption(): { token?: string } {
+  const token = resolveBlobToken();
+  return token ? { token } : {};
+}
+
 export function sanitizeBlobError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err || '');
   return raw

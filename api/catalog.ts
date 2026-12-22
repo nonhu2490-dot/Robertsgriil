@@ -1,9 +1,10 @@
 import type { ServerResponse } from 'http';
 import { get, put } from '@vercel/blob';
 import {
-  isAuthorizedAdmin,
+  getBlobTokenOption,
+  hasBlobAuth,
+  inspectAdminAuthorization,
   readJsonBody,
-  resolveBlobToken,
   sanitizeBlobError,
   sendJson,
   type VercelRequest,
@@ -12,31 +13,34 @@ import {
 const CATALOG_BLOB_PATH = 'roberts-grill/catalog-v1.json';
 const MAX_CATALOG_BYTES = 4 * 1024 * 1024;
 
-async function readCatalogFromBlob(blobToken: string) {
+async function readCatalogFromBlob() {
+  const tokenOpt = getBlobTokenOption();
   let result = null;
-  try {
-    result = await get(CATALOG_BLOB_PATH, {
-      access: 'public',
-      useCache: false,
-      token: blobToken,
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message.toLowerCase() : '';
-    if (msg.includes('not found') || msg.includes('404')) {
-      return null;
-    }
+  let lastError: unknown = null;
+
+  for (const access of ['public', 'private'] as const) {
     try {
-      result = await get(CATALOG_BLOB_PATH, {
-        access: 'private',
+      const candidate = await get(CATALOG_BLOB_PATH, {
+        access,
         useCache: false,
-        token: blobToken,
+        ...tokenOpt,
       });
-    } catch {
-      return null;
+      if (candidate && candidate.statusCode === 200 && candidate.stream) {
+        result = candidate;
+        break;
+      }
+    } catch (err) {
+      lastError = err;
     }
   }
 
   if (!result || result.statusCode !== 200 || !result.stream) {
+    if (lastError) {
+      const msg = (lastError instanceof Error ? lastError.message : String(lastError)).toLowerCase();
+      if (!msg.includes('not found') && !msg.includes('404') && !msg.includes('private') && !msg.includes('public')) {
+        throw lastError;
+      }
+    }
     return null;
   }
 
@@ -46,16 +50,14 @@ async function readCatalogFromBlob(blobToken: string) {
 }
 
 export default async function handler(req: VercelRequest, res: ServerResponse) {
-  const blobToken = resolveBlobToken();
-
   if (req.method === 'GET') {
-    if (!blobToken) {
+    if (!hasBlobAuth()) {
       sendJson(res, 200, { exists: false });
       return;
     }
     try {
-      const catalog = await readCatalogFromBlob(blobToken);
-      if (!catalog || !Array.isArray(catalog.menuItems)) {
+      const catalog = await readCatalogFromBlob();
+      if (!catalog || !catalog.settings || !Array.isArray(catalog.menuItems)) {
         sendJson(res, 200, { exists: false });
         return;
       }
@@ -71,15 +73,20 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     return;
   }
 
-  const authorized = await isAuthorizedAdmin(req);
-  if (!authorized) {
+  const authCheck = await inspectAdminAuthorization(req);
+  if (!authCheck.authorized) {
+    const message =
+      authCheck.reason === 'NOT_ADMIN_EMAIL' && authCheck.email
+        ? `A conta conectada (${authCheck.email}) não tem permissão administrativa.`
+        : 'Faça login novamente no painel administrativo para salvar o cardápio.';
     sendJson(res, 401, {
-      error: 'Faça login novamente no painel administrativo para salvar o cardápio.',
+      code: authCheck.reason || 'UNAUTHORIZED',
+      error: message,
     });
     return;
   }
 
-  if (!blobToken) {
+  if (!hasBlobAuth()) {
     sendJson(res, 503, {
       code: 'BLOB_NOT_CONFIGURED',
       error: 'Vercel Blob (BLOB_READ_WRITE_TOKEN) não configurado neste ambiente.',
@@ -113,15 +120,18 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     return;
   }
 
+  const tokenOpt = getBlobTokenOption();
+
   try {
     await put(CATALOG_BLOB_PATH, jsonStr, {
       access: 'public',
       contentType: 'application/json',
       addRandomSuffix: false,
       allowOverwrite: true,
-      token: blobToken,
+      cacheControlMaxAge: 0,
+      ...tokenOpt,
     });
-    sendJson(res, 200, { ok: true, updatedAtMs: payload.updatedAtMs });
+    sendJson(res, 200, { ok: true, stored: true, updatedAtMs: payload.updatedAtMs });
   } catch (publicErr) {
     try {
       await put(CATALOG_BLOB_PATH, jsonStr, {
@@ -129,9 +139,10 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
         contentType: 'application/json',
         addRandomSuffix: false,
         allowOverwrite: true,
-        token: blobToken,
+        cacheControlMaxAge: 0,
+        ...tokenOpt,
       });
-      sendJson(res, 200, { ok: true, updatedAtMs: payload.updatedAtMs });
+      sendJson(res, 200, { ok: true, stored: true, updatedAtMs: payload.updatedAtMs });
     } catch (privateErr) {
       const detail = sanitizeBlobError(privateErr || publicErr);
       const lower = detail.toLowerCase();

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Save, Upload } from 'lucide-react';
 import { IMAGE_PRESET_OPTIONS } from '../../data/seedData';
 import type { StoreSettings } from '../../types';
@@ -31,9 +31,21 @@ export function AdminSettings({
   const [saving, setSaving] = useState(false);
   const [uploadingField, setUploadingField] = useState<'logo' | 'banner' | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const dirtyRef = useRef(false);
+
+  useEffect(() => {
+    if (dirtyRef.current) return;
+    setForm(settings);
+    setPaymentText(settings.paymentMethods.join('\n'));
+  }, [settings]);
+
+  const updateForm = (updater: (prev: StoreSettings) => StoreSettings) => {
+    dirtyRef.current = true;
+    setForm(updater);
+  };
 
   const toggleClosedDay = (dayId: number) => {
-    setForm((prev) => ({
+    updateForm((prev) => ({
       ...prev,
       closedDays: prev.closedDays.includes(dayId)
         ? prev.closedDays.filter((d) => d !== dayId)
@@ -52,7 +64,7 @@ export function AdminSettings({
     setFeedback(null);
     try {
       const url = await onUploadFile(file, 'branding');
-      setForm((prev) => ({
+      updateForm((prev) => ({
         ...prev,
         [field === 'logo' ? 'logoUrl' : 'heroBannerUrl']: url,
       }));
@@ -89,10 +101,16 @@ export function AdminSettings({
         .split('\n')
         .map((m) => m.trim())
         .filter(Boolean);
-      await onSaveSettings({
+      const nextSettings: StoreSettings = {
         ...form,
+        minOrder: Math.max(0, Number(form.minOrder) || 0),
+        heroPrice: Math.max(0, Number(form.heroPrice) || 0),
         paymentMethods: methods.length > 0 ? methods : ['PIX', 'Dinheiro'],
-      });
+      };
+      await onSaveSettings(nextSettings);
+      dirtyRef.current = false;
+      setForm(nextSettings);
+      setPaymentText(nextSettings.paymentMethods.join('\n'));
       setFeedback({
         type: 'success',
         text: 'Configurações da loja salvas com sucesso.',
@@ -155,7 +173,7 @@ export function AdminSettings({
             <input
               type="text"
               value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              onChange={(e) => updateForm((prev) => ({ ...prev, name: e.target.value }))}
               className="w-full h-11 rounded-xl bg-[#1d1512] border border-[#312520] px-3.5 text-sm text-[#faf7f2]"
             />
           </div>
@@ -164,7 +182,7 @@ export function AdminSettings({
             <input
               type="text"
               value={form.phoneDisplay}
-              onChange={(e) => setForm({ ...form, phoneDisplay: e.target.value })}
+              onChange={(e) => updateForm((prev) => ({ ...prev, phoneDisplay: e.target.value }))}
               className="w-full h-11 rounded-xl bg-[#1d1512] border border-[#312520] px-3.5 text-sm text-[#faf7f2]"
             />
           </div>
@@ -173,7 +191,7 @@ export function AdminSettings({
             <input
               type="text"
               value={form.address}
-              onChange={(e) => setForm({ ...form, address: e.target.value })}
+              onChange={(e) => updateForm((prev) => ({ ...prev, address: e.target.value }))}
               className="w-full h-11 rounded-xl bg-[#1d1512] border border-[#312520] px-3.5 text-sm text-[#faf7f2]"
             />
           </div>
@@ -184,7 +202,7 @@ export function AdminSettings({
             <input
               type="text"
               value={form.whatsappNumber}
-              onChange={(e) => setForm({ ...form, whatsappNumber: e.target.value })}
+              onChange={(e) => updateForm((prev) => ({ ...prev, whatsappNumber: e.target.value }))}
               className="w-full h-11 rounded-xl bg-[#1d1512] border border-[#312520] px-3.5 text-sm font-mono text-[#faf7f2]"
             />
           </div>
@@ -194,12 +212,18 @@ export function AdminSettings({
             </label>
             <input
               type="number"
-              step="0.50"
+              inputMode="decimal"
+              step="0.01"
               min="0"
               value={form.minOrder}
-              onChange={(e) => setForm({ ...form, minOrder: Number(e.target.value) || 0 })}
+              onChange={(e) =>
+                updateForm((prev) => ({ ...prev, minOrder: Number(e.target.value) || 0 }))
+              }
               className="w-full h-11 rounded-xl bg-[#1d1512] border border-[#312520] px-3.5 text-sm font-mono text-[#faf7f2]"
             />
+            {form.minOrder === 0 && (
+              <p className="mt-1 text-[11px] text-emerald-400">Sem pedido mínimo</p>
+            )}
           </div>
         </div>
       </div>
@@ -213,7 +237,7 @@ export function AdminSettings({
             <input
               type="time"
               value={form.openTime}
-              onChange={(e) => setForm({ ...form, openTime: e.target.value })}
+              onChange={(e) => updateForm((prev) => ({ ...prev, openTime: e.target.value }))}
               className="w-full h-11 rounded-xl bg-[#1d1512] border border-[#312520] px-3 text-sm text-[#faf7f2]"
             />
           </div>
@@ -222,7 +246,7 @@ export function AdminSettings({
             <input
               type="time"
               value={form.closeTime}
-              onChange={(e) => setForm({ ...form, closeTime: e.target.value })}
+              onChange={(e) => updateForm((prev) => ({ ...prev, closeTime: e.target.value }))}
               className="w-full h-11 rounded-xl bg-[#1d1512] border border-[#312520] px-3 text-sm text-[#faf7f2]"
             />
           </div>
@@ -233,7 +257,7 @@ export function AdminSettings({
               min="1"
               value={form.deliveryTimeMin}
               onChange={(e) =>
-                setForm({ ...form, deliveryTimeMin: Number(e.target.value) || 1 })
+                updateForm((prev) => ({ ...prev, deliveryTimeMin: Number(e.target.value) || 1 }))
               }
               className="w-full h-11 rounded-xl bg-[#1d1512] border border-[#312520] px-3 text-sm font-mono text-[#faf7f2]"
             />
@@ -245,7 +269,7 @@ export function AdminSettings({
               min="1"
               value={form.deliveryTimeMax}
               onChange={(e) =>
-                setForm({ ...form, deliveryTimeMax: Number(e.target.value) || 30 })
+                updateForm((prev) => ({ ...prev, deliveryTimeMax: Number(e.target.value) || 30 }))
               }
               className="w-full h-11 rounded-xl bg-[#1d1512] border border-[#312520] px-3 text-sm font-mono text-[#faf7f2]"
             />
@@ -288,7 +312,10 @@ export function AdminSettings({
           <textarea
             rows={5}
             value={paymentText}
-            onChange={(e) => setPaymentText(e.target.value)}
+            onChange={(e) => {
+              dirtyRef.current = true;
+              setPaymentText(e.target.value);
+            }}
             className="w-full rounded-xl bg-[#1d1512] border border-[#312520] px-3.5 py-2.5 text-sm text-[#faf7f2]"
           />
         </div>
@@ -300,7 +327,7 @@ export function AdminSettings({
             <input
               type="url"
               value={form.instagramUrl || ''}
-              onChange={(e) => setForm({ ...form, instagramUrl: e.target.value })}
+              onChange={(e) => updateForm((prev) => ({ ...prev, instagramUrl: e.target.value }))}
               className="w-full h-11 rounded-xl bg-[#1d1512] border border-[#312520] px-3.5 text-sm text-[#faf7f2]"
             />
           </div>
@@ -309,7 +336,7 @@ export function AdminSettings({
             <input
               type="url"
               value={form.facebookUrl || ''}
-              onChange={(e) => setForm({ ...form, facebookUrl: e.target.value })}
+              onChange={(e) => updateForm((prev) => ({ ...prev, facebookUrl: e.target.value }))}
               className="w-full h-11 rounded-xl bg-[#1d1512] border border-[#312520] px-3.5 text-sm text-[#faf7f2]"
             />
           </div>
@@ -327,7 +354,7 @@ export function AdminSettings({
             <input
               type="text"
               value={form.heroTitle || ''}
-              onChange={(e) => setForm({ ...form, heroTitle: e.target.value })}
+              onChange={(e) => updateForm((prev) => ({ ...prev, heroTitle: e.target.value }))}
               className="w-full h-11 rounded-xl bg-[#1d1512] border border-[#312520] px-3.5 text-sm text-[#faf7f2]"
             />
           </div>
@@ -335,9 +362,13 @@ export function AdminSettings({
             <label className="block text-xs font-medium text-[#d6ccc2] mb-1">Preço destaque (R$)</label>
             <input
               type="number"
-              step="0.50"
+              inputMode="decimal"
+              step="0.01"
+              min="0"
               value={form.heroPrice ?? 30}
-              onChange={(e) => setForm({ ...form, heroPrice: Number(e.target.value) || 0 })}
+              onChange={(e) =>
+                updateForm((prev) => ({ ...prev, heroPrice: Number(e.target.value) || 0 }))
+              }
               className="w-full h-11 rounded-xl bg-[#1d1512] border border-[#312520] px-3.5 text-sm font-mono text-[#faf7f2]"
             />
           </div>
@@ -346,7 +377,7 @@ export function AdminSettings({
             <input
               type="text"
               value={form.heroSubtitle || ''}
-              onChange={(e) => setForm({ ...form, heroSubtitle: e.target.value })}
+              onChange={(e) => updateForm((prev) => ({ ...prev, heroSubtitle: e.target.value }))}
               className="w-full h-11 rounded-xl bg-[#1d1512] border border-[#312520] px-3.5 text-sm text-[#faf7f2]"
             />
           </div>
@@ -367,7 +398,9 @@ export function AdminSettings({
                   <input
                     type="text"
                     value={form.heroBannerUrl || ''}
-                    onChange={(e) => setForm({ ...form, heroBannerUrl: e.target.value })}
+                    onChange={(e) =>
+                      updateForm((prev) => ({ ...prev, heroBannerUrl: e.target.value }))
+                    }
                     className="flex-1 min-w-0 h-10 rounded-xl bg-[#1d1512] border border-[#312520] px-3 text-xs text-[#faf7f2]"
                   />
                   <label
@@ -391,7 +424,7 @@ export function AdminSettings({
                     <button
                       key={p.url}
                       type="button"
-                      onClick={() => setForm({ ...form, heroBannerUrl: p.url })}
+                      onClick={() => updateForm((prev) => ({ ...prev, heroBannerUrl: p.url }))}
                       className="px-2.5 py-1 rounded-md border border-[#312520] text-[11px] text-[#a6998f] hover:text-white cursor-pointer"
                     >
                       {p.label}
@@ -417,7 +450,7 @@ export function AdminSettings({
                 <input
                   type="text"
                   value={form.logoUrl || ''}
-                  onChange={(e) => setForm({ ...form, logoUrl: e.target.value })}
+                  onChange={(e) => updateForm((prev) => ({ ...prev, logoUrl: e.target.value }))}
                   className="flex-1 min-w-0 h-10 rounded-xl bg-[#1d1512] border border-[#312520] px-3 text-xs text-[#faf7f2]"
                 />
                 <label
@@ -446,7 +479,9 @@ export function AdminSettings({
             <input
               type="text"
               value={form.whatsappHeaderMessage || ''}
-              onChange={(e) => setForm({ ...form, whatsappHeaderMessage: e.target.value })}
+              onChange={(e) =>
+                updateForm((prev) => ({ ...prev, whatsappHeaderMessage: e.target.value }))
+              }
               className="w-full h-11 rounded-xl bg-[#1d1512] border border-[#312520] px-3.5 text-sm text-[#faf7f2]"
             />
           </div>
@@ -457,7 +492,9 @@ export function AdminSettings({
             <input
               type="text"
               value={form.whatsappFooterMessage || ''}
-              onChange={(e) => setForm({ ...form, whatsappFooterMessage: e.target.value })}
+              onChange={(e) =>
+                updateForm((prev) => ({ ...prev, whatsappFooterMessage: e.target.value }))
+              }
               className="w-full h-11 rounded-xl bg-[#1d1512] border border-[#312520] px-3.5 text-sm text-[#faf7f2]"
             />
           </div>

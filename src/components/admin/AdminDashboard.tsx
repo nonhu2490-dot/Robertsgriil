@@ -10,7 +10,7 @@ import {
 } from 'recharts';
 import { Database, RefreshCw } from 'lucide-react';
 import type { Order } from '../../types';
-import { formatBRL } from '../../utils/format';
+import { formatBRL, formatFriendlyError } from '../../utils/format';
 
 interface AdminDashboardProps {
   orders: Order[];
@@ -24,7 +24,11 @@ export function AdminDashboard({
   onSyncSeed,
 }: AdminDashboardProps) {
   const [syncing, setSyncing] = useState(false);
-  const [syncFeedback, setSyncFeedback] = useState('');
+  const [confirmSeed, setConfirmSeed] = useState(false);
+  const [syncFeedback, setSyncFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const metrics = useMemo(() => {
     const validOrders = orders.filter((o) => o.status !== 'cancelado');
@@ -95,13 +99,28 @@ export function AdminDashboard({
   }, [orders]);
 
   const handleSeed = async () => {
+    if (!confirmSeed) {
+      setConfirmSeed(true);
+      window.setTimeout(() => setConfirmSeed(false), 5000);
+      return;
+    }
+    setConfirmSeed(false);
     setSyncing(true);
-    setSyncFeedback('');
+    setSyncFeedback(null);
     try {
       await onSyncSeed();
-      setSyncFeedback('Cardápio, configurações e todos os bairros foram sincronizados com o Firebase.');
-    } catch {
-      setSyncFeedback('Não foi possível sincronizar. Verifique se sua conta tem permissão de administrador.');
+      setSyncFeedback({
+        type: 'success',
+        text: 'Cardápio, configurações e bairros padrão foram restaurados e salvos.',
+      });
+    } catch (err) {
+      setSyncFeedback({
+        type: 'error',
+        text: formatFriendlyError(
+          err,
+          'Não foi possível sincronizar. Verifique se sua conta tem permissão de administrador.'
+        ),
+      });
     } finally {
       setSyncing(false);
     }
@@ -120,22 +139,37 @@ export function AdminDashboard({
         </div>
 
         <button
+          type="button"
           onClick={handleSeed}
           disabled={syncing}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#211815] hover:bg-[#2c201c] border border-[#3a2c26] text-xs font-semibold text-[#eab308] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+          className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+            confirmSeed
+              ? 'bg-red-600 hover:bg-red-700 border-red-500 text-white'
+              : 'bg-[#211815] hover:bg-[#2c201c] border-[#3a2c26] text-[#eab308]'
+          }`}
         >
           {syncing ? (
             <RefreshCw className="w-4 h-4 animate-spin" />
           ) : (
             <Database className="w-4 h-4" />
           )}
-          {syncedFromCloud ? 'Atualizar base padrão' : 'Publicar cardápio e bairros no Firebase'}
+          {confirmSeed
+            ? 'Confirmar restauração padrão?'
+            : syncedFromCloud
+            ? 'Restaurar base padrão'
+            : 'Publicar cardápio padrão na nuvem'}
         </button>
       </div>
 
       {syncFeedback && (
-        <p className="text-xs font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-4 py-3">
-          {syncFeedback}
+        <p
+          className={`text-xs font-medium rounded-xl px-4 py-3 border ${
+            syncFeedback.type === 'error'
+              ? 'text-red-300 bg-red-500/10 border-red-500/30'
+              : 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
+          }`}
+        >
+          {syncFeedback.text}
         </p>
       )}
 

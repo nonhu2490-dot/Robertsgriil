@@ -28,7 +28,10 @@ service cloud.firestore {
       return isSignedIn() && (
         (
           request.auth.token.email_verified == true &&
-          request.auth.token.email == 'nonhu2490@gmail.com'
+          (
+            request.auth.token.email == 'nonhu2490@gmail.com' ||
+            request.auth.token.email == 'admin@x.com'
+          )
         ) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );

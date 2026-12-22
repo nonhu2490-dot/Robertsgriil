@@ -67,6 +67,7 @@ interface AdminPanelProps {
   onToggleAvailability: (item: MenuItem) => Promise<void>;
   onRemoveMenuItem: (id: string) => Promise<void>;
   onSaveNeighborhood: (hood: Neighborhood) => Promise<void>;
+  onRemoveNeighborhood: (id: string) => Promise<void>;
   onBatchUpdateFees: (fee: number) => Promise<void>;
   onUploadFile: (file: File, folder?: string) => Promise<string>;
   onServerLogout: () => Promise<void>;
@@ -102,6 +103,7 @@ export function AdminPanel({
   onToggleAvailability,
   onRemoveMenuItem,
   onSaveNeighborhood,
+  onRemoveNeighborhood,
   onBatchUpdateFees,
   onUploadFile,
   onServerLogout,
@@ -570,6 +572,7 @@ export function AdminPanel({
           <AdminNeighborhoods
             neighborhoods={neighborhoods}
             onSaveNeighborhood={onSaveNeighborhood}
+            onRemoveNeighborhood={onRemoveNeighborhood}
             onBatchUpdateFees={onBatchUpdateFees}
           />
         )}

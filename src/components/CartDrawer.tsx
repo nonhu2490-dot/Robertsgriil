@@ -1,15 +1,19 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
+  Copy,
   MessageCircle,
   Minus,
   Plus,
+  QrCode,
   Search,
   ShoppingBag,
   Trash2,
   X,
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { CartItem, Neighborhood, Order, StoreSettings } from '../types';
@@ -18,6 +22,14 @@ import {
   formatBRL,
   generateOrderCode,
 } from '../utils/format';
+import {
+  buildPixPayload,
+  isPixPaymentMethod,
+  PIX_KEY,
+  PIX_MERCHANT_CITY,
+  PIX_MERCHANT_NAME,
+  PIX_STATIC_QR_IMAGE,
+} from '../utils/pix';
 
 interface CartDrawerProps {
   open: boolean;
@@ -30,7 +42,40 @@ interface CartDrawerProps {
   settings: StoreSettings;
 }
 
-type Step = 'cart' | 'checkout' | 'success';
+type Step = 'cart' | 'checkout' | 'pix' | 'success';
+
+interface CompletedOrderState {
+  order: Omit<Order, 'id' | 'createdAt' | 'updatedAt'>;
+  whatsappUrl: string;
+  pixPayload?: string;
+  pixQrDataUrl?: string;
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
 export function CartDrawer({
   open,
@@ -55,10 +100,9 @@ export function CartDrawer({
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
-  const [completedOrder, setCompletedOrder] = useState<{
-    order: Omit<Order, 'id' | 'createdAt' | 'updatedAt'>;
-    whatsappUrl: string;
-  } | null>(null);
+  const [completedOrder, setCompletedOrder] = useState<CompletedOrderState | null>(null);
+  const [pixQrMode, setPixQrMode] = useState<'dynamic' | 'static'>('dynamic');
+  const [copiedField, setCopiedField] = useState<'payload' | 'key' | null>(null);
 
   const activeNeighborhoods = useMemo(
     () =>
@@ -78,14 +122,35 @@ export function CartDrawer({
   const total = subtotal + deliveryFee;
   const belowMinOrder = subtotal < settings.minOrder;
 
+  const isPixSelected = isPixPaymentMethod(paymentMethod);
+
   if (!open) return null;
+
+  const resetToCart = () => {
+    setStep('cart');
+    setCompletedOrder(null);
+    setPixQrMode('dynamic');
+    setCopiedField(null);
+    onClose();
+  };
 
   const handleClose = () => {
     if (step === 'success') {
-      setStep('cart');
-      setCompletedOrder(null);
+      resetToCart();
+      return;
     }
+    // Keep pending Pix step alive on accidental close while switching to bank app
     onClose();
+  };
+
+  const handleCopy = async (text: string, field: 'payload' | 'key') => {
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      setCopiedField(field);
+      window.setTimeout(() => {
+        setCopiedField((cur) => (cur === field ? null : cur));
+      }, 2400);
+    }
   };
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
@@ -155,7 +220,35 @@ export function CartDrawer({
       items: orderItems,
     };
 
-    const whatsappUrl = buildWhatsAppOrderUrl(orderPayload, settings);
+    const isPixOrder = isPixPaymentMethod(orderPayload.paymentMethod) && safeTotal > 0;
+    const whatsappUrl = buildWhatsAppOrderUrl(orderPayload, settings, {
+      pixPaidNotice: isPixOrder,
+    });
+
+    let pixPayload: string | undefined;
+    let pixQrDataUrl: string | undefined;
+    if (isPixOrder) {
+      pixPayload = buildPixPayload({
+        pixKey: PIX_KEY,
+        merchantName: PIX_MERCHANT_NAME,
+        merchantCity: PIX_MERCHANT_CITY,
+        amount: safeTotal,
+        txid: code,
+      });
+      try {
+        pixQrDataUrl = await QRCode.toDataURL(pixPayload, {
+          width: 512,
+          margin: 2,
+          errorCorrectionLevel: 'M',
+          color: {
+            dark: '#000000',
+            light: '#FFFFFF',
+          },
+        });
+      } catch (qrErr) {
+        console.warn('Usando QR fixo da loja como fallback:', qrErr);
+      }
+    }
 
     const orderId = `${Date.now()}-${code.toLowerCase()}`;
     try {
@@ -175,9 +268,16 @@ export function CartDrawer({
       body: JSON.stringify({ id: orderId, ...orderPayload }),
     }).catch(() => {});
 
-    setCompletedOrder({ order: orderPayload, whatsappUrl });
+    setCompletedOrder({
+      order: orderPayload,
+      whatsappUrl,
+      pixPayload,
+      pixQrDataUrl,
+    });
+    setPixQrMode(pixQrDataUrl ? 'dynamic' : 'static');
+    setCopiedField(null);
     onClearCart();
-    setStep('success');
+    setStep(isPixOrder ? 'pix' : 'success');
     setSubmitting(false);
   };
 
@@ -207,6 +307,8 @@ export function CartDrawer({
                 ? 'Seu pedido'
                 : step === 'checkout'
                 ? 'Finalizar entrega'
+                : step === 'pix'
+                ? 'Pagamento via PIX'
                 : 'Pedido confirmado'}
             </h2>
           </div>
@@ -483,13 +585,188 @@ export function CartDrawer({
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full h-12 rounded-xl bg-[#15803d] hover:bg-[#166534] disabled:opacity-60 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                className={`w-full h-12 rounded-xl disabled:opacity-60 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                  isPixSelected
+                    ? 'bg-[#0f766e] hover:bg-[#115e59]'
+                    : 'bg-[#15803d] hover:bg-[#166534]'
+                }`}
               >
-                <MessageCircle className="w-4 h-4" />
-                {submitting ? 'Registrando pedido...' : 'Finalizar e enviar no WhatsApp'}
+                {isPixSelected ? (
+                  <>
+                    <QrCode className="w-4 h-4" />
+                    {submitting ? 'Gerando QR Code PIX...' : 'Continuar para pagamento PIX'}
+                  </>
+                ) : (
+                  <>
+                    <MessageCircle className="w-4 h-4" />
+                    {submitting ? 'Registrando pedido...' : 'Finalizar e enviar no WhatsApp'}
+                  </>
+                )}
               </button>
             </div>
           </form>
+        )}
+
+        {step === 'pix' && completedOrder && (
+          <div className="flex-1 overflow-y-auto px-5 py-5 space-y-4">
+            {/* Value Header */}
+            <div className="rounded-2xl bg-[#1d1512] border border-[#312520] p-4 text-center space-y-1">
+              <p className="text-[11px] uppercase tracking-wider text-[#a6998f] font-semibold">
+                Pedido #{completedOrder.order.code} · Valor exato do PIX
+              </p>
+              <p className="font-mono text-3xl font-bold tabular-nums text-[#eab308]">
+                {formatBRL(completedOrder.order.total)}
+              </p>
+              <p className="text-[11px] text-[#c7bbb1]">
+                {pixQrMode === 'dynamic' && completedOrder.pixQrDataUrl
+                  ? 'O valor já vai preenchido automaticamente no app do seu banco.'
+                  : `Ao usar o QR fixo, digite ${formatBRL(completedOrder.order.total)} no app do banco.`}
+              </p>
+            </div>
+
+            {/* QR Mode Switcher */}
+            {completedOrder.pixQrDataUrl && (
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#120c0a] border border-[#2a201b]">
+                <button
+                  type="button"
+                  onClick={() => setPixQrMode('dynamic')}
+                  className={`py-2 px-2 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                    pixQrMode === 'dynamic'
+                      ? 'bg-[#b91c1c] text-white'
+                      : 'text-[#a6998f] hover:text-[#faf7f2]'
+                  }`}
+                >
+                  QR com valor exato
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPixQrMode('static')}
+                  className={`py-2 px-2 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                    pixQrMode === 'static'
+                      ? 'bg-[#b91c1c] text-white'
+                      : 'text-[#a6998f] hover:text-[#faf7f2]'
+                  }`}
+                >
+                  QR fixo da loja
+                </button>
+              </div>
+            )}
+
+            {/* Scannable QR Code Frame */}
+            <div className="flex flex-col items-center">
+              <div className="bg-white p-3.5 rounded-2xl shadow-xl border border-white/80 w-60 h-60 flex items-center justify-center">
+                <img
+                  src={
+                    pixQrMode === 'dynamic' && completedOrder.pixQrDataUrl
+                      ? completedOrder.pixQrDataUrl
+                      : PIX_STATIC_QR_IMAGE
+                  }
+                  alt="QR Code PIX para pagamento do pedido"
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            </div>
+
+            {/* Pix Key + Recipient Info */}
+            <div className="rounded-2xl bg-[#1d1512] border border-[#312520] p-4 space-y-3 text-xs">
+              <div>
+                <p className="text-[11px] text-[#9c8f85]">Titular</p>
+                <p className="font-semibold text-[#faf7f2] mt-0.5">
+                  Carolainy Time Simões Farias
+                </p>
+                <p className="font-mono text-[10px] text-[#a6998f]">
+                  {PIX_MERCHANT_NAME}
+                </p>
+              </div>
+
+              <div className="pt-2.5 border-t border-[#2d221d] flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[11px] text-[#9c8f85]">Chave Pix (e-mail)</p>
+                  <p className="font-mono text-xs text-[#faf7f2] truncate mt-0.5">
+                    {PIX_KEY}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopy(PIX_KEY, 'key')}
+                  className="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg bg-[#281d19] hover:bg-[#352621] border border-[#3f2f28] text-[11px] font-semibold text-[#eab308] shrink-0 cursor-pointer"
+                >
+                  {copiedField === 'key' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      Copiada
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      Copiar
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Pix Copia e Cola with Exact Amount */}
+            {completedOrder.pixPayload && (
+              <div className="rounded-2xl bg-[#1d1512] border border-[#312520] p-4 space-y-2.5">
+                <p className="text-[11px] font-semibold text-[#d6ccc2]">
+                  Pix Copia e Cola (já com {formatBRL(completedOrder.order.total)})
+                </p>
+                <p className="font-mono text-[10px] text-[#a6998f] bg-[#120c0a] border border-[#2a201b] rounded-lg px-3 py-2 break-all line-clamp-3">
+                  {completedOrder.pixPayload}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => handleCopy(completedOrder.pixPayload!, 'payload')}
+                  className={`w-full h-11 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                    copiedField === 'payload'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-[#2a1d14] hover:bg-[#38271b] border border-[#eab308]/60 text-[#eab308]'
+                  }`}
+                >
+                  {copiedField === 'payload' ? (
+                    <>
+                      <Check className="w-4 h-4" />
+                      Código Pix copiado!
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-4 h-4" />
+                      Copiar código Pix com valor exato
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
+            {/* Next Step Instructions + WhatsApp Redirect */}
+            <div className="space-y-2.5 pt-1">
+              <p className="text-[11px] text-[#c7bbb1] text-center leading-relaxed">
+                Após pagar no app do seu banco, toque no botão abaixo para enviar o <strong className="text-[#faf7f2]">comprovante e o resumo do pedido</strong> direto no WhatsApp da loja.
+              </p>
+
+              <a
+                href={completedOrder.whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => {
+                  window.setTimeout(() => setStep('success'), 250);
+                }}
+                className="w-full h-12 rounded-xl bg-[#15803d] hover:bg-[#166534] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Enviar comprovante no WhatsApp
+              </a>
+
+              <button
+                type="button"
+                onClick={resetToCart}
+                className="w-full h-10 rounded-xl border border-[#312520] hover:bg-[#211815] text-xs font-medium text-[#a6998f] hover:text-[#faf7f2] transition-colors cursor-pointer"
+              >
+                Fechar e voltar ao cardápio
+              </button>
+            </div>
+          </div>
         )}
 
         {step === 'success' && completedOrder && (
@@ -501,7 +778,9 @@ export function CartDrawer({
               Pedido #{completedOrder.order.code}
             </h3>
             <p className="mt-2 text-sm text-[#c7bbb1] max-w-xs leading-relaxed">
-              Seu pedido foi registrado com sucesso! Toque no botão abaixo para enviar o resumo pronto no WhatsApp do {settings.name}.
+              {completedOrder.pixPayload
+                ? `Tudo pronto! Envie o comprovante do PIX junto com o resumo do pedido no WhatsApp do ${settings.name}.`
+                : `Seu pedido foi registrado com sucesso! Toque no botão abaixo para enviar o resumo pronto no WhatsApp do ${settings.name}.`}
             </p>
 
             <div className="mt-6 w-full bg-[#1d1512] border border-[#312520] rounded-2xl p-4 text-left space-y-2 text-xs text-[#d6ccc2]">
@@ -538,11 +817,24 @@ export function CartDrawer({
               className="mt-6 w-full h-12 rounded-xl bg-[#15803d] hover:bg-[#166534] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
             >
               <MessageCircle className="w-4 h-4" />
-              Enviar pedido pelo WhatsApp
+              {completedOrder.pixPayload
+                ? 'Enviar comprovante pelo WhatsApp'
+                : 'Enviar pedido pelo WhatsApp'}
             </a>
 
+            {completedOrder.pixPayload && (
+              <button
+                type="button"
+                onClick={() => setStep('pix')}
+                className="mt-3 w-full h-11 rounded-xl border border-[#3a2c26] bg-[#211815] hover:bg-[#2c201c] text-xs font-semibold text-[#eab308] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <QrCode className="w-4 h-4" />
+                Ver QR Code PIX novamente
+              </button>
+            )}
+
             <button
-              onClick={handleClose}
+              onClick={resetToCart}
               className="mt-3 w-full h-11 rounded-xl border border-[#312520] hover:bg-[#211815] text-sm font-medium text-[#d6ccc2] transition-colors cursor-pointer"
             >
               Voltar ao cardápio

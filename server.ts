@@ -524,27 +524,19 @@ async function startServer() {
     }
     try {
       let result = null;
-      try {
-        result = await get('roberts-grill/catalog-v1.json', {
-          access: 'public',
-          useCache: false,
-          token: blobToken,
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message.toLowerCase() : '';
-        if (msg.includes('not found') || msg.includes('404')) {
-          res.json({ exists: false });
-          return;
-        }
+      for (const access of ['public', 'private'] as const) {
         try {
-          result = await get('roberts-grill/catalog-v1.json', {
-            access: 'private',
+          const candidate = await get('roberts-grill/catalog-v1.json', {
+            access,
             useCache: false,
             token: blobToken,
           });
+          if (candidate && candidate.statusCode === 200 && candidate.stream) {
+            result = candidate;
+            break;
+          }
         } catch {
-          res.json({ exists: false });
-          return;
+          // Try next access level
         }
       }
       if (!result || result.statusCode !== 200 || !result.stream) {
@@ -552,6 +544,10 @@ async function startServer() {
         return;
       }
       const parsed = (await new globalThis.Response(result.stream).json()) as Record<string, unknown>;
+      if (!parsed || !parsed.settings || !Array.isArray(parsed.menuItems)) {
+        res.json({ exists: false });
+        return;
+      }
       res.json({ exists: true, ...parsed });
     } catch {
       res.json({ exists: false });
@@ -593,9 +589,10 @@ async function startServer() {
         contentType: 'application/json',
         addRandomSuffix: false,
         allowOverwrite: true,
+        cacheControlMaxAge: 0,
         token: blobToken,
       });
-      res.json({ ok: true, updatedAtMs: payload.updatedAtMs });
+      res.json({ ok: true, stored: true, updatedAtMs: payload.updatedAtMs });
     } catch (publicErr) {
       try {
         await put('roberts-grill/catalog-v1.json', jsonStr, {
@@ -603,9 +600,10 @@ async function startServer() {
           contentType: 'application/json',
           addRandomSuffix: false,
           allowOverwrite: true,
+          cacheControlMaxAge: 0,
           token: blobToken,
         });
-        res.json({ ok: true, updatedAtMs: payload.updatedAtMs });
+        res.json({ ok: true, stored: true, updatedAtMs: payload.updatedAtMs });
       } catch (privateErr) {
         const detail = sanitizeBlobError(privateErr || publicErr);
         const lower = detail.toLowerCase();
@@ -631,23 +629,19 @@ async function startServer() {
     }
     try {
       let result = null;
-      try {
-        result = await get('roberts-grill/orders-v1.json', {
-          access: 'public',
-          useCache: false,
-          token: blobToken,
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message.toLowerCase() : '';
-        if (msg.includes('private')) {
-          result = await get('roberts-grill/orders-v1.json', {
-            access: 'private',
+      for (const access of ['public', 'private'] as const) {
+        try {
+          const candidate = await get('roberts-grill/orders-v1.json', {
+            access,
             useCache: false,
             token: blobToken,
           });
-        } else {
-          res.json({ orders: [] });
-          return;
+          if (candidate && candidate.statusCode === 200 && candidate.stream) {
+            result = candidate;
+            break;
+          }
+        } catch {
+          // Try next access level
         }
       }
       if (!result || result.statusCode !== 200 || !result.stream) {
@@ -680,20 +674,23 @@ async function startServer() {
     }
     try {
       let existing: Array<Record<string, unknown>> = [];
-      try {
-        const result = await get('roberts-grill/orders-v1.json', {
-          access: 'public',
-          useCache: false,
-          token: blobToken,
-        });
-        if (result?.statusCode === 200 && result.stream) {
-          const parsed = (await new globalThis.Response(result.stream).json()) as {
-            orders?: Array<Record<string, unknown>>;
-          };
-          existing = Array.isArray(parsed?.orders) ? parsed.orders : [];
+      for (const access of ['public', 'private'] as const) {
+        try {
+          const result = await get('roberts-grill/orders-v1.json', {
+            access,
+            useCache: false,
+            token: blobToken,
+          });
+          if (result?.statusCode === 200 && result.stream) {
+            const parsed = (await new globalThis.Response(result.stream).json()) as {
+              orders?: Array<Record<string, unknown>>;
+            };
+            existing = Array.isArray(parsed?.orders) ? parsed.orders : [];
+            break;
+          }
+        } catch {
+          // try next access
         }
-      } catch {
-        // ignore missing/private on dev fallback
       }
       const nowMs = Date.now();
       const id =
@@ -708,17 +705,26 @@ async function startServer() {
         updatedAtMs: nowMs,
       };
       const merged = [order, ...existing.filter((o) => o.id !== id)].slice(0, 150);
-      await put(
-        'roberts-grill/orders-v1.json',
-        JSON.stringify({ orders: merged, updatedAtMs: nowMs }),
-        {
+      const serialized = JSON.stringify({ orders: merged, updatedAtMs: nowMs });
+      try {
+        await put('roberts-grill/orders-v1.json', serialized, {
           access: 'public',
           contentType: 'application/json',
           addRandomSuffix: false,
           allowOverwrite: true,
+          cacheControlMaxAge: 0,
           token: blobToken,
-        }
-      );
+        });
+      } catch {
+        await put('roberts-grill/orders-v1.json', serialized, {
+          access: 'private',
+          contentType: 'application/json',
+          addRandomSuffix: false,
+          allowOverwrite: true,
+          cacheControlMaxAge: 0,
+          token: blobToken,
+        });
+      }
       res.json({ ok: true, id });
     } catch {
       res.json({ ok: true, stored: false });
@@ -744,30 +750,50 @@ async function startServer() {
       return;
     }
     try {
-      const result = await get('roberts-grill/orders-v1.json', {
-        access: 'public',
-        useCache: false,
-        token: blobToken,
-      });
-      if (result?.statusCode === 200 && result.stream) {
-        const parsed = (await new globalThis.Response(result.stream).json()) as {
-          orders?: Array<Record<string, unknown>>;
-        };
+      let existing: Array<Record<string, unknown>> = [];
+      for (const access of ['public', 'private'] as const) {
+        try {
+          const result = await get('roberts-grill/orders-v1.json', {
+            access,
+            useCache: false,
+            token: blobToken,
+          });
+          if (result?.statusCode === 200 && result.stream) {
+            const parsed = (await new globalThis.Response(result.stream).json()) as {
+              orders?: Array<Record<string, unknown>>;
+            };
+            existing = Array.isArray(parsed?.orders) ? parsed.orders : [];
+            break;
+          }
+        } catch {
+          // try next access
+        }
+      }
+      if (existing.length > 0) {
         const nowMs = Date.now();
-        const updated = (parsed?.orders || []).map((o) =>
+        const updated = existing.map((o) =>
           o.id === id ? { ...o, status, updatedAtMs: nowMs } : o
         );
-        await put(
-          'roberts-grill/orders-v1.json',
-          JSON.stringify({ orders: updated, updatedAtMs: nowMs }),
-          {
+        const serialized = JSON.stringify({ orders: updated, updatedAtMs: nowMs });
+        try {
+          await put('roberts-grill/orders-v1.json', serialized, {
             access: 'public',
             contentType: 'application/json',
             addRandomSuffix: false,
             allowOverwrite: true,
+            cacheControlMaxAge: 0,
             token: blobToken,
-          }
-        );
+          });
+        } catch {
+          await put('roberts-grill/orders-v1.json', serialized, {
+            access: 'private',
+            contentType: 'application/json',
+            addRandomSuffix: false,
+            allowOverwrite: true,
+            cacheControlMaxAge: 0,
+            token: blobToken,
+          });
+        }
       }
       res.json({ ok: true });
     } catch {

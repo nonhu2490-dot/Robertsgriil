@@ -1,9 +1,10 @@
 import type { ServerResponse } from 'http';
 import { get, put } from '@vercel/blob';
 import {
+  getBlobTokenOption,
+  hasBlobAuth,
   inspectAdminAuthorization,
   readJsonBody,
-  resolveBlobToken,
   sendJson,
   type VercelRequest,
 } from './admin/_auth.js';
@@ -40,26 +41,23 @@ interface StoredOrder {
   updatedAtMs: number;
 }
 
-async function readOrdersFromBlob(blobToken: string): Promise<StoredOrder[]> {
+async function readOrdersFromBlob(): Promise<StoredOrder[]> {
+  const tokenOpt = getBlobTokenOption();
   let result = null;
-  try {
-    result = await get(ORDERS_BLOB_PATH, {
-      access: 'public',
-      useCache: false,
-      token: blobToken,
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message.toLowerCase() : '';
-    if (msg.includes('private')) {
-      result = await get(ORDERS_BLOB_PATH, {
-        access: 'private',
+
+  for (const access of ['public', 'private'] as const) {
+    try {
+      const candidate = await get(ORDERS_BLOB_PATH, {
+        access,
         useCache: false,
-        token: blobToken,
+        ...tokenOpt,
       });
-    } else if (msg.includes('not found') || msg.includes('404')) {
-      return [];
-    } else {
-      throw err;
+      if (candidate && candidate.statusCode === 200 && candidate.stream) {
+        result = candidate;
+        break;
+      }
+    } catch {
+      // Try next access level
     }
   }
 
@@ -73,10 +71,8 @@ async function readOrdersFromBlob(blobToken: string): Promise<StoredOrder[]> {
   return Array.isArray(parsed?.orders) ? parsed.orders : [];
 }
 
-async function writeOrdersToBlob(
-  blobToken: string,
-  orders: StoredOrder[]
-): Promise<void> {
+async function writeOrdersToBlob(orders: StoredOrder[]): Promise<void> {
+  const tokenOpt = getBlobTokenOption();
   const payload = JSON.stringify({
     orders: orders.slice(0, MAX_ORDERS_STORED),
     updatedAtMs: Date.now(),
@@ -88,36 +84,34 @@ async function writeOrdersToBlob(
       contentType: 'application/json',
       addRandomSuffix: false,
       allowOverwrite: true,
-      token: blobToken,
+      cacheControlMaxAge: 0,
+      ...tokenOpt,
     });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message.toLowerCase() : '';
-    if (!msg.includes('private')) throw err;
+  } catch {
     await put(ORDERS_BLOB_PATH, payload, {
       access: 'private',
       contentType: 'application/json',
       addRandomSuffix: false,
       allowOverwrite: true,
-      token: blobToken,
+      cacheControlMaxAge: 0,
+      ...tokenOpt,
     });
   }
 }
 
 export default async function handler(req: VercelRequest, res: ServerResponse) {
-  const blobToken = resolveBlobToken();
-
   if (req.method === 'GET') {
     const authCheck = await inspectAdminAuthorization(req);
     if (!authCheck.authorized) {
       sendJson(res, 401, { error: 'Sessão administrativa necessária.' });
       return;
     }
-    if (!blobToken) {
+    if (!hasBlobAuth()) {
       sendJson(res, 200, { orders: [] });
       return;
     }
     try {
-      const orders = await readOrdersFromBlob(blobToken);
+      const orders = await readOrdersFromBlob();
       sendJson(res, 200, { orders });
     } catch {
       sendJson(res, 200, { orders: [] });
@@ -137,7 +131,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       }
     }
 
-    if (!blobToken) {
+    if (!hasBlobAuth()) {
       sendJson(res, 200, { ok: true, stored: false });
       return;
     }
@@ -205,9 +199,9 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     };
 
     try {
-      const existing = await readOrdersFromBlob(blobToken);
+      const existing = await readOrdersFromBlob();
       const merged = [order, ...existing.filter((o) => o.id !== order.id)];
-      await writeOrdersToBlob(blobToken, merged);
+      await writeOrdersToBlob(merged);
       sendJson(res, 200, { ok: true, id: order.id, createdAtMs: nowMs });
     } catch {
       sendJson(res, 500, { error: 'Não foi possível registrar o pedido.' });
@@ -221,7 +215,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       sendJson(res, 401, { error: 'Sessão administrativa necessária.' });
       return;
     }
-    if (!blobToken) {
+    if (!hasBlobAuth()) {
       sendJson(res, 200, { ok: true, stored: false });
       return;
     }
@@ -236,12 +230,12 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     }
 
     try {
-      const existing = await readOrdersFromBlob(blobToken);
+      const existing = await readOrdersFromBlob();
       const nowMs = Date.now();
       const updated = existing.map((o) =>
         o.id === id ? { ...o, status, updatedAtMs: nowMs } : o
       );
-      await writeOrdersToBlob(blobToken, updated);
+      await writeOrdersToBlob(updated);
       sendJson(res, 200, { ok: true, updatedAtMs: nowMs });
     } catch {
       sendJson(res, 500, { error: 'Falha ao atualizar pedido.' });
