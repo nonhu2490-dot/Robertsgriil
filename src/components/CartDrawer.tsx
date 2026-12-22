@@ -157,8 +157,8 @@ export function CartDrawer({
 
     const whatsappUrl = buildWhatsAppOrderUrl(orderPayload, settings);
 
+    const orderId = `${Date.now()}-${code.toLowerCase()}`;
     try {
-      const orderId = `${Date.now()}-${code.toLowerCase()}`;
       await setDoc(doc(db, 'orders', orderId), {
         ...orderPayload,
         createdAt: serverTimestamp(),
@@ -168,6 +168,12 @@ export function CartDrawer({
       // Never block the customer's WhatsApp order if they are offline or on weak 3G
       console.warn('Pedido enviado para WhatsApp (offline/sync pendente):', err);
     }
+
+    fetch('/api/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: orderId, ...orderPayload }),
+    }).catch(() => {});
 
     setCompletedOrder({ order: orderPayload, whatsappUrl });
     onClearCart();

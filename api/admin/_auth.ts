@@ -22,7 +22,10 @@ export interface AdminAuthResult {
   email?: string;
 }
 
-const BOOTSTRAPPED_ADMIN_EMAIL = 'nonhu2490@gmail.com';
+const ALLOWED_ADMIN_EMAILS = new Set([
+  'nonhu2490@gmail.com',
+  'admin@x.com',
+]);
 const FALLBACK_FIREBASE_PROJECT_ID = 'intrepid-artwork-k7jcg';
 const FALLBACK_FIRESTORE_DB_ID =
   'ai-studio-robertsgrillpwa-bcdc9b6a-b302-4726-ae0c-7e4af910368f';
@@ -398,7 +401,7 @@ export async function inspectAdminAuthorization(
     if (!claims) continue;
 
     if (
-      claims.email === BOOTSTRAPPED_ADMIN_EMAIL &&
+      ALLOWED_ADMIN_EMAILS.has(claims.email) &&
       (claims.emailVerified || claims.signInProvider === 'password')
     ) {
       return { authorized: true, email: claims.email };

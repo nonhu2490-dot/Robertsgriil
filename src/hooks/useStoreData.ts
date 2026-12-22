@@ -271,7 +271,7 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
     };
 
     if (!canWriteCloud) {
-      if (serverToken) {
+      if (auth.currentUser || serverToken) {
         await pushCatalogToBlob(nextSnapshot);
         setSyncedFromCloud(true);
       }
@@ -346,7 +346,7 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
   const saveSettings = useCallback(
     async (next: StoreSettings) => {
       if (!canWriteCloud) {
-        if (serverToken) {
+        if (auth.currentUser || serverToken) {
           await pushCatalogToBlob({
             settings: next,
             categories,
@@ -407,7 +407,7 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
 
       if (!canWriteCloud) {
         const nextCats = computeNext(categories);
-        if (serverToken) {
+        if (auth.currentUser || serverToken) {
           await pushCatalogToBlob({
             settings,
             categories: nextCats,
@@ -440,7 +440,7 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
     async (categoryId: string) => {
       if (!canWriteCloud) {
         const nextCats = categories.filter((c) => c.id !== categoryId);
-        if (serverToken) {
+        if (auth.currentUser || serverToken) {
           await pushCatalogToBlob({
             settings,
             categories: nextCats,
@@ -473,7 +473,7 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
 
       if (!canWriteCloud) {
         const nextItems = computeNext(menuItems);
-        if (serverToken) {
+        if (auth.currentUser || serverToken) {
           await pushCatalogToBlob({
             settings,
             categories,
@@ -524,7 +524,7 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
         const nextItems = menuItems.map((i) =>
           i.id === item.id ? { ...i, available: nextAvailable } : i
         );
-        if (serverToken) {
+        if (auth.currentUser || serverToken) {
           await pushCatalogToBlob({
             settings,
             categories,
@@ -565,7 +565,7 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
     async (itemId: string) => {
       if (!canWriteCloud) {
         const nextItems = menuItems.filter((i) => i.id !== itemId);
-        if (serverToken) {
+        if (auth.currentUser || serverToken) {
           await pushCatalogToBlob({
             settings,
             categories,
@@ -598,7 +598,7 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
 
       if (!canWriteCloud) {
         const nextHoods = computeNext(neighborhoods);
-        if (serverToken) {
+        if (auth.currentUser || serverToken) {
           await pushCatalogToBlob({
             settings,
             categories,
@@ -631,7 +631,7 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
       const safeFee = Math.max(0, Math.min(500, Number(fee) || 0));
       const updated = neighborhoods.map((h) => ({ ...h, fee: safeFee }));
       if (!canWriteCloud) {
-        if (serverToken) {
+        if (auth.currentUser || serverToken) {
           await pushCatalogToBlob({
             settings,
             categories,

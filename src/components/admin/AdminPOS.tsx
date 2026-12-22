@@ -19,6 +19,7 @@ interface AdminPOSProps {
   settings: StoreSettings;
   orders: Order[];
   canWriteCloud: boolean;
+  serverToken?: string | null;
   onOrderCreatedLocal: (order: Order) => void;
   onPrintOrder: (order: Order) => void;
 }
@@ -34,6 +35,7 @@ export function AdminPOS({
   settings,
   orders,
   canWriteCloud,
+  serverToken,
   onOrderCreatedLocal,
   onPrintOrder,
 }: AdminPOSProps) {
@@ -153,6 +155,35 @@ export function AdminPOS({
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+      } else {
+        const sendPost = async (forceRefresh = false) => {
+          const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+          };
+          if (auth.currentUser) {
+            const tok = await auth.currentUser.getIdToken(forceRefresh);
+            headers.Authorization = `Bearer ${tok}`;
+          } else if (serverToken) {
+            headers.Authorization = `Bearer ${serverToken}`;
+          }
+          if (serverToken) {
+            headers['x-admin-session'] = serverToken;
+          }
+          return fetch('/api/orders', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ id: orderId, ...payload }),
+          });
+        };
+
+        let res = await sendPost(false);
+        if (res.status === 401 && auth.currentUser) {
+          res = await sendPost(true);
+        }
+        if (!res.ok) {
+          const errData = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errData.error || 'Não foi possível registrar a venda no servidor.');
+        }
       }
       const createdOrder: Order = {
         ...payload,
@@ -168,7 +199,15 @@ export function AdminPOS({
       setCustomerName('Cliente Balcão');
       setFeedback(`Venda #${code} registrada no caixa.`);
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `orders/${orderId}`);
+      if (canWriteCloud) {
+        handleFirestoreError(error, OperationType.CREATE, `orders/${orderId}`);
+      } else {
+        setFeedback(
+          error instanceof Error
+            ? `Erro: ${error.message}`
+            : 'Erro ao registrar a venda no servidor.'
+        );
+      }
     } finally {
       setSaving(false);
     }

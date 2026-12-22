@@ -220,8 +220,9 @@ async function isAuthorizedUploadOrCatalog(req: Request): Promise<boolean> {
       };
       const user = data.users?.[0];
       if (!user?.localId) continue;
+      const userEmail = (user.email || '').toLowerCase();
       if (
-        (user.email || '').toLowerCase() === 'nonhu2490@gmail.com' &&
+        (userEmail === 'nonhu2490@gmail.com' || userEmail === 'admin@x.com') &&
         (user.emailVerified === true ||
           user.providerUserInfo?.[0]?.providerId === 'password')
       ) {
@@ -580,6 +581,163 @@ async function startServer() {
         }
       }
       res.status(500).json({ error: 'Falha ao salvar catálogo na nuvem.' });
+    }
+  });
+
+  app.get('/api/orders', async (req: Request, res: Response) => {
+    const authorized = await isAuthorizedUploadOrCatalog(req);
+    if (!authorized) {
+      res.status(401).json({ error: 'Sessão administrativa necessária.' });
+      return;
+    }
+    const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+    if (!blobToken) {
+      res.json({ orders: [] });
+      return;
+    }
+    try {
+      let result = null;
+      try {
+        result = await get('roberts-grill/orders-v1.json', {
+          access: 'public',
+          useCache: false,
+          token: blobToken,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (msg.includes('private')) {
+          result = await get('roberts-grill/orders-v1.json', {
+            access: 'private',
+            useCache: false,
+            token: blobToken,
+          });
+        } else {
+          res.json({ orders: [] });
+          return;
+        }
+      }
+      if (!result || result.statusCode !== 200 || !result.stream) {
+        res.json({ orders: [] });
+        return;
+      }
+      const parsed = (await new globalThis.Response(result.stream).json()) as {
+        orders?: unknown[];
+      };
+      res.json({ orders: Array.isArray(parsed?.orders) ? parsed.orders : [] });
+    } catch {
+      res.json({ orders: [] });
+    }
+  });
+
+  app.post('/api/orders', async (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const source = body.source === 'pdv' ? 'pdv' : 'delivery';
+    if (source === 'pdv') {
+      const authorized = await isAuthorizedUploadOrCatalog(req);
+      if (!authorized) {
+        res.status(401).json({ error: 'Sessão administrativa necessária.' });
+        return;
+      }
+    }
+    const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+    if (!blobToken) {
+      res.json({ ok: true, stored: false });
+      return;
+    }
+    try {
+      let existing: Array<Record<string, unknown>> = [];
+      try {
+        const result = await get('roberts-grill/orders-v1.json', {
+          access: 'public',
+          useCache: false,
+          token: blobToken,
+        });
+        if (result?.statusCode === 200 && result.stream) {
+          const parsed = (await new globalThis.Response(result.stream).json()) as {
+            orders?: Array<Record<string, unknown>>;
+          };
+          existing = Array.isArray(parsed?.orders) ? parsed.orders : [];
+        }
+      } catch {
+        // ignore missing/private on dev fallback
+      }
+      const nowMs = Date.now();
+      const id =
+        typeof body.id === 'string' && body.id.trim()
+          ? body.id.trim()
+          : `${nowMs}-${Math.random().toString(36).slice(2, 7)}`;
+      const order = {
+        ...body,
+        id,
+        source,
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+      };
+      const merged = [order, ...existing.filter((o) => o.id !== id)].slice(0, 150);
+      await put(
+        'roberts-grill/orders-v1.json',
+        JSON.stringify({ orders: merged, updatedAtMs: nowMs }),
+        {
+          access: 'public',
+          contentType: 'application/json',
+          addRandomSuffix: false,
+          allowOverwrite: true,
+          token: blobToken,
+        }
+      );
+      res.json({ ok: true, id });
+    } catch {
+      res.json({ ok: true, stored: false });
+    }
+  });
+
+  app.patch('/api/orders', async (req: Request, res: Response) => {
+    const authorized = await isAuthorizedUploadOrCatalog(req);
+    if (!authorized) {
+      res.status(401).json({ error: 'Sessão administrativa necessária.' });
+      return;
+    }
+    const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+    if (!blobToken) {
+      res.json({ ok: true, stored: false });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    const status = typeof body.status === 'string' ? body.status.trim() : '';
+    if (!id || !status) {
+      res.status(400).json({ error: 'Dados inválidos.' });
+      return;
+    }
+    try {
+      const result = await get('roberts-grill/orders-v1.json', {
+        access: 'public',
+        useCache: false,
+        token: blobToken,
+      });
+      if (result?.statusCode === 200 && result.stream) {
+        const parsed = (await new globalThis.Response(result.stream).json()) as {
+          orders?: Array<Record<string, unknown>>;
+        };
+        const nowMs = Date.now();
+        const updated = (parsed?.orders || []).map((o) =>
+          o.id === id ? { ...o, status, updatedAtMs: nowMs } : o
+        );
+        await put(
+          'roberts-grill/orders-v1.json',
+          JSON.stringify({ orders: updated, updatedAtMs: nowMs }),
+          {
+            access: 'public',
+            contentType: 'application/json',
+            addRandomSuffix: false,
+            allowOverwrite: true,
+            token: blobToken,
+          }
+        );
+      }
+      res.json({ ok: true });
+    } catch {
+      res.json({ ok: true, stored: false });
     }
   });
 

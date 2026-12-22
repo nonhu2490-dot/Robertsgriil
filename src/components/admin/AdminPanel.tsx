@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { signInWithPopup, signOut, type User } from 'firebase/auth';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { signOut, type User } from 'firebase/auth';
 import {
   collection,
   limit,
@@ -13,7 +13,6 @@ import {
   Bell,
   Calculator,
   ClipboardList,
-  ExternalLink,
   LayoutDashboard,
   LogOut,
   MapPin,
@@ -26,8 +25,6 @@ import {
 import {
   auth,
   db,
-  FIREBASE_PROJECT_ID,
-  googleProvider,
   handleFirestoreError,
   OperationType,
 } from '../../firebase';
@@ -55,6 +52,7 @@ import { ThermalReceipt } from './ThermalReceipt';
 
 interface AdminPanelProps {
   firebaseUser: User | null;
+  hasFirestoreAdmin: boolean;
   serverSession: ServerAdminSession | null;
   settings: StoreSettings;
   categories: Category[];
@@ -85,12 +83,11 @@ const NAV_ITEMS: { id: AdminTab; label: string; icon: typeof LayoutDashboard }[]
   { id: 'settings', label: 'Configurações', icon: Settings },
 ];
 
-const FIREBASE_PROVIDERS_URL = `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`;
-
 const SOUND_STORAGE_KEY = 'roberts_grill_order_sound_v1';
 
 export function AdminPanel({
   firebaseUser,
+  hasFirestoreAdmin,
   serverSession,
   settings,
   categories,
@@ -159,85 +156,147 @@ export function AdminPanel({
     };
   }, []);
 
-  const canWriteCloud = Boolean(firebaseUser);
+  const canWriteCloud = hasFirestoreAdmin;
   const displayEmail = firebaseUser?.email || serverSession?.email || 'Administrador';
 
-  useEffect(() => {
-    if (!firebaseUser) {
-      return;
+  const getApiAuthHeaders = useCallback(async () => {
+    const headers: Record<string, string> = {};
+    let firebaseToken = '';
+    if (auth.currentUser) {
+      try {
+        firebaseToken = await auth.currentUser.getIdToken();
+      } catch {
+        firebaseToken = '';
+      }
     }
+    const primary = firebaseToken || serverSession?.token || '';
+    if (primary) {
+      headers.Authorization = `Bearer ${primary}`;
+    }
+    if (serverSession?.token) {
+      headers['x-admin-session'] = serverSession.token;
+    }
+    return headers;
+  }, [serverSession?.token]);
 
+  const processIncomingOrders = useCallback((parsed: Order[]) => {
+    if (!initialOrdersLoadedRef.current) {
+      seenOrderIdsRef.current = new Set(parsed.map((o) => o.id));
+      initialOrdersLoadedRef.current = true;
+    } else {
+      const incoming = parsed.filter(
+        (o) => !seenOrderIdsRef.current.has(o.id) && o.source === 'delivery'
+      );
+      for (const o of parsed) {
+        seenOrderIdsRef.current.add(o.id);
+      }
+      if (incoming.length > 0) {
+        const latest = incoming[0];
+        setNewOrderAlert(latest);
+        if (activeTabRef.current !== 'orders') {
+          setUnseenOrdersCount((c) => c + incoming.length);
+        }
+        if (soundEnabledRef.current) {
+          playOrderBell();
+        }
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          try {
+            navigator.vibrate([250, 120, 250]);
+          } catch {
+            // ignore vibration restriction
+          }
+        }
+      }
+    }
+    setOrders(parsed);
+  }, []);
+
+  useEffect(() => {
     initialOrdersLoadedRef.current = false;
     seenOrderIdsRef.current = new Set();
 
-    const ordersPath = 'orders';
-    const q = query(
-      collection(db, ordersPath),
-      orderBy('createdAt', 'desc'),
-      limit(150)
-    );
+    if (hasFirestoreAdmin) {
+      const ordersPath = 'orders';
+      const q = query(
+        collection(db, ordersPath),
+        orderBy('createdAt', 'desc'),
+        limit(150)
+      );
 
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        setCloudNotice('');
-        const parsed: Order[] = snapshot.docs.map((d) => {
-          const data = d.data();
-          const createdTs = data.createdAt as Timestamp | undefined;
-          const updatedTs = data.updatedAt as Timestamp | undefined;
-          return {
-            ...(data as Omit<Order, 'id' | 'createdAt' | 'updatedAt'>),
-            id: d.id,
-            createdAt: createdTs && typeof createdTs.toDate === 'function' ? createdTs.toDate() : null,
-            updatedAt: updatedTs && typeof updatedTs.toDate === 'function' ? updatedTs.toDate() : null,
-          };
-        });
-
-        if (!initialOrdersLoadedRef.current) {
-          seenOrderIdsRef.current = new Set(parsed.map((o) => o.id));
-          initialOrdersLoadedRef.current = true;
-        } else {
-          const incoming = parsed.filter(
-            (o) => !seenOrderIdsRef.current.has(o.id) && o.source === 'delivery'
-          );
-          for (const o of parsed) {
-            seenOrderIdsRef.current.add(o.id);
+      const unsubscribe = onSnapshot(
+        q,
+        (snapshot) => {
+          setCloudNotice('');
+          const parsed: Order[] = snapshot.docs.map((d) => {
+            const data = d.data();
+            const createdTs = data.createdAt as Timestamp | undefined;
+            const updatedTs = data.updatedAt as Timestamp | undefined;
+            return {
+              ...(data as Omit<Order, 'id' | 'createdAt' | 'updatedAt'>),
+              id: d.id,
+              createdAt:
+                createdTs && typeof createdTs.toDate === 'function'
+                  ? createdTs.toDate()
+                  : null,
+              updatedAt:
+                updatedTs && typeof updatedTs.toDate === 'function'
+                  ? updatedTs.toDate()
+                  : null,
+            };
+          });
+          processIncomingOrders(parsed);
+        },
+        (error) => {
+          const msg = error instanceof Error ? error.message : String(error);
+          if (msg.toLowerCase().includes('permission')) {
+            setCloudNotice('');
+            return;
           }
-          if (incoming.length > 0) {
-            const latest = incoming[0];
-            setNewOrderAlert(latest);
-            if (activeTabRef.current !== 'orders') {
-              setUnseenOrdersCount((c) => c + incoming.length);
-            }
-            if (soundEnabledRef.current) {
-              playOrderBell();
-            }
-            if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-              try {
-                navigator.vibrate([250, 120, 250]);
-              } catch {
-                // ignore vibration restriction
-              }
-            }
-          }
+          handleFirestoreError(error, OperationType.LIST, ordersPath);
         }
+      );
 
-        setOrders(parsed);
-      },
-      (error) => {
-        const msg = error instanceof Error ? error.message : String(error);
-        if (msg.toLowerCase().includes('permission')) {
-          setCloudNotice(
-            'Conecte a conta Google autorizada para sincronizar pedidos na nuvem em tempo real.'
-          );
-          return;
-        }
-        handleFirestoreError(error, OperationType.LIST, ordersPath);
+      return unsubscribe;
+    }
+
+    if (!firebaseUser && !serverSession) {
+      return;
+    }
+
+    let cancelled = false;
+    const syncBlobOrders = async () => {
+      try {
+        const headers = await getApiAuthHeaders();
+        if (!headers.Authorization && !headers['x-admin-session']) return;
+        const res = await fetch('/api/orders', { headers, cache: 'no-store' });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          orders?: Array<
+            Omit<Order, 'createdAt' | 'updatedAt'> & {
+              createdAtMs?: number;
+              updatedAtMs?: number;
+            }
+          >;
+        };
+        if (cancelled || !Array.isArray(data.orders)) return;
+        const parsed: Order[] = data.orders.map((o) => ({
+          ...o,
+          createdAt: typeof o.createdAtMs === 'number' ? new Date(o.createdAtMs) : null,
+          updatedAt: typeof o.updatedAtMs === 'number' ? new Date(o.updatedAtMs) : null,
+        }));
+        processIncomingOrders(parsed);
+      } catch {
+        // ignore transient polling error
       }
-    );
+    };
 
-    return unsubscribe;
-  }, [firebaseUser]);
+    syncBlobOrders();
+    const timer = window.setInterval(syncBlobOrders, 8000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [firebaseUser, getApiAuthHeaders, hasFirestoreAdmin, processIncomingOrders, serverSession]);
 
   // Repeat gentle bell reminder every 18s while a new order alert banner stays unacknowledged
   useEffect(() => {
@@ -283,15 +342,6 @@ export function AdminPanel({
       await onServerLogout();
     }
     onExit();
-  };
-
-  const handleConnectGoogle = async () => {
-    try {
-      await signInWithPopup(auth, googleProvider);
-      setCloudNotice('');
-    } catch {
-      setCloudNotice('Não foi possível conectar a conta Google agora.');
-    }
   };
 
   const handleOrderCreatedLocal = (order: Order) => {
@@ -417,28 +467,6 @@ export function AdminPanel({
 
       {/* Main Content */}
       <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
-        {!canWriteCloud && (
-          <div className="mb-5 p-4 rounded-2xl bg-[#1b1411] border border-[#3a2c26] flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
-            <p className="text-xs text-[#d6ccc2] leading-relaxed">
-              Painel aberto via e-mail e senha: fotos e alterações do cardápio são publicadas na nuvem automaticamente. Conecte sua conta Google ou{' '}
-              <a
-                href={FIREBASE_PROVIDERS_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[#eab308] hover:underline inline-flex items-center gap-0.5"
-              >
-                ative E-mail/Senha no Firebase <ExternalLink className="w-3 h-3" />
-              </a>{' '}
-              para acompanhar pedidos ao vivo.
-            </p>
-            <button
-              onClick={handleConnectGoogle}
-              className="px-3.5 py-2 rounded-xl bg-[#faf7f2] hover:bg-[#e8e2d8] text-[#140d0b] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Conectar Google
-            </button>
-          </div>
-        )}
 
         {newOrderAlert && (
           <div className="no-print mb-5 p-4 rounded-2xl bg-[#3b150e] border-2 border-[#eab308] shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -508,6 +536,7 @@ export function AdminPanel({
             settings={settings}
             orders={orders}
             canWriteCloud={canWriteCloud}
+            serverToken={serverSession?.token}
             onOrderCreatedLocal={handleOrderCreatedLocal}
             onPrintOrder={handlePrintOrder}
           />
@@ -517,6 +546,7 @@ export function AdminPanel({
             orders={orders}
             settings={settings}
             canWriteCloud={canWriteCloud}
+            serverToken={serverSession?.token}
             soundEnabled={soundEnabled}
             onToggleSound={handleToggleSound}
             onTestSound={handleTestSound}

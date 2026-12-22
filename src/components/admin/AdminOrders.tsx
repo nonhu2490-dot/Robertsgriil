@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Bell, BellOff, Eye, MessageCircle, Printer, Volume2, X } from 'lucide-react';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../../firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../../firebase';
 import type { Order, OrderStatus, StoreSettings } from '../../types';
 import { formatBRL, ORDER_STATUS_META } from '../../utils/format';
 import { ThermalReceipt } from './ThermalReceipt';
@@ -10,6 +10,7 @@ interface AdminOrdersProps {
   orders: Order[];
   settings: StoreSettings;
   canWriteCloud: boolean;
+  serverToken?: string | null;
   soundEnabled: boolean;
   onToggleSound: () => void;
   onTestSound: () => void;
@@ -29,6 +30,7 @@ export function AdminOrders({
   orders,
   settings,
   canWriteCloud,
+  serverToken,
   soundEnabled,
   onToggleSound,
   onTestSound,
@@ -38,6 +40,7 @@ export function AdminOrders({
   const [filter, setFilter] = useState<'all' | OrderStatus>('all');
   const [previewOrder, setPreviewOrder] = useState<Order | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState('');
 
   const filtered = useMemo(() => {
     if (filter === 'all') return orders;
@@ -46,19 +49,57 @@ export function AdminOrders({
 
   const handleStatusChange = async (order: Order, nextStatus: OrderStatus) => {
     setUpdatingId(order.id);
+    setStatusError('');
     try {
       if (canWriteCloud) {
         await updateDoc(doc(db, 'orders', order.id), {
           status: nextStatus,
           updatedAt: serverTimestamp(),
         });
+      } else {
+        const sendPatch = async (forceRefresh = false) => {
+          const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+          };
+          if (auth.currentUser) {
+            const tok = await auth.currentUser.getIdToken(forceRefresh);
+            headers.Authorization = `Bearer ${tok}`;
+          } else if (serverToken) {
+            headers.Authorization = `Bearer ${serverToken}`;
+          }
+          if (serverToken) {
+            headers['x-admin-session'] = serverToken;
+          }
+          return fetch('/api/orders', {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify({ id: order.id, status: nextStatus }),
+          });
+        };
+
+        let res = await sendPatch(false);
+        if (res.status === 401 && auth.currentUser) {
+          res = await sendPatch(true);
+        }
+        if (!res.ok) {
+          const errData = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errData.error || 'Não foi possível atualizar o status do pedido.');
+        }
       }
       onUpdateStatusLocal(order.id, nextStatus);
       if (previewOrder?.id === order.id) {
         setPreviewOrder({ ...order, status: nextStatus });
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
+      if (canWriteCloud) {
+        handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
+      } else {
+        setStatusError(
+          error instanceof Error
+            ? error.message
+            : 'Não foi possível atualizar o status do pedido.'
+        );
+      }
     } finally {
       setUpdatingId(null);
     }
@@ -106,6 +147,12 @@ export function AdminOrders({
           </button>
         </div>
       </div>
+
+      {statusError && (
+        <p className="no-print text-xs font-medium text-red-300 bg-red-500/10 border border-red-500/30 rounded-xl px-4 py-3">
+          {statusError}
+        </p>
+      )}
 
       {/* Filter tabs */}
       <div className="no-print flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">

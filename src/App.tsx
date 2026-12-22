@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
 import {
   Clock,
   Facebook,
@@ -12,7 +13,12 @@ import {
   Shield,
   X,
 } from 'lucide-react';
-import { auth, testConnection } from './firebase';
+import {
+  auth,
+  BOOTSTRAPPED_ADMIN_EMAIL,
+  db,
+  testConnection,
+} from './firebase';
 import { useStoreData } from './hooks/useStoreData';
 import type { CartItem, MenuItem, ServerAdminSession } from './types';
 import { formatBRL, getStoreOpenStatus } from './utils/format';
@@ -28,10 +34,34 @@ const CART_STORAGE_KEY = 'roberts_grill_cart_v1';
 
 export default function App() {
   const [authUser, setAuthUser] = useState<User | null>(null);
+  const [hasFirestoreAdmin, setHasFirestoreAdmin] = useState(false);
   const [serverSession, setServerSession] = useState<ServerAdminSession | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [showAdminLogin, setShowAdminLogin] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    if (!authUser) {
+      setHasFirestoreAdmin(false);
+      return;
+    }
+    const userEmail = (authUser.email || '').toLowerCase();
+    if (userEmail === BOOTSTRAPPED_ADMIN_EMAIL && authUser.emailVerified) {
+      setHasFirestoreAdmin(true);
+      return;
+    }
+    getDoc(doc(db, 'admins', authUser.uid))
+      .then((snap) => {
+        if (active) setHasFirestoreAdmin(snap.exists());
+      })
+      .catch(() => {
+        if (active) setHasFirestoreAdmin(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [authUser]);
 
   const {
     settings,
@@ -50,7 +80,7 @@ export default function App() {
     saveNeighborhood,
     batchUpdateNeighborhoodFees,
     uploadMediaFile,
-  } = useStoreData(Boolean(authUser), serverSession?.token);
+  } = useStoreData(hasFirestoreAdmin, serverSession?.token);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<string>('all');
@@ -217,6 +247,7 @@ export default function App() {
     return (
       <AdminPanel
         firebaseUser={authUser}
+        hasFirestoreAdmin={hasFirestoreAdmin}
         serverSession={serverSession}
         settings={settings}
         categories={categories}
