@@ -16,8 +16,22 @@ export interface FirebaseClientConfig {
   firestoreDatabaseId?: string;
 }
 
+export interface AdminAuthResult {
+  authorized: boolean;
+  reason?: 'MISSING_TOKEN' | 'INVALID_TOKEN' | 'NOT_ADMIN_EMAIL';
+  email?: string;
+}
+
 const BOOTSTRAPPED_ADMIN_EMAIL = 'nonhu2490@gmail.com';
+const FALLBACK_FIREBASE_PROJECT_ID = 'intrepid-artwork-k7jcg';
+const FALLBACK_FIRESTORE_DB_ID =
+  'ai-studio-robertsgrillpwa-bcdc9b6a-b302-4726-ae0c-7e4af910368f';
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+const FIREBASE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let cachedCerts: Record<string, string> | null = null;
+let cachedCertsExpiresAt = 0;
 
 export function cleanEnvValue(value: string | undefined): string {
   if (!value) return '';
@@ -77,7 +91,7 @@ export function getFirebaseConfig(): FirebaseClientConfig {
   for (const load of loaders) {
     try {
       const cfg = load();
-      if (cfg?.apiKey && cfg?.projectId) {
+      if (cfg?.projectId) {
         cachedFirebaseConfig = cfg;
         return cfg;
       }
@@ -86,7 +100,10 @@ export function getFirebaseConfig(): FirebaseClientConfig {
     }
   }
 
-  return {};
+  return {
+    projectId: FALLBACK_FIREBASE_PROJECT_ID,
+    firestoreDatabaseId: FALLBACK_FIRESTORE_DB_ID,
+  };
 }
 
 export function sendJson(res: ServerResponse, status: number, payload: unknown): void {
@@ -219,14 +236,103 @@ export function verifySessionToken(token: string): { jti: string; email: string 
   }
 }
 
-export async function verifyFirebaseAdminIdToken(idToken: string): Promise<boolean> {
-  const cfg = getFirebaseConfig();
-  if (!cfg.apiKey || !cfg.projectId) return false;
+async function getGoogleFirebaseCerts(forceRefresh = false): Promise<Record<string, string>> {
+  if (!forceRefresh && cachedCerts && Date.now() < cachedCertsExpiresAt) {
+    return cachedCerts;
+  }
+  const res = await fetch(FIREBASE_CERTS_URL);
+  if (!res.ok) {
+    throw new Error('Failed to fetch Firebase public certificates');
+  }
+  const certs = (await res.json()) as Record<string, string>;
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 3600;
+  cachedCerts = certs;
+  cachedCertsExpiresAt = Date.now() + maxAgeSec * 1000;
+  return certs;
+}
 
+interface VerifiedFirebaseClaims {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  signInProvider: string;
+}
+
+async function verifyFirebaseJwtCryptographic(
+  idToken: string,
+  projectId: string
+): Promise<VerifiedFirebaseClaims | null> {
+  const parts = idToken.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+
+  try {
+    const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8')) as {
+      alg?: string;
+      kid?: string;
+    };
+    if (header.alg !== 'RS256' || !header.kid) return null;
+
+    let certs = await getGoogleFirebaseCerts(false);
+    let cert = certs[header.kid];
+    if (!cert) {
+      certs = await getGoogleFirebaseCerts(true);
+      cert = certs[header.kid];
+    }
+    if (!cert) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const isValidSig = verifier.verify(cert, Buffer.from(sigB64, 'base64url'));
+    if (!isValidSig) return null;
+
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      aud?: string;
+      iss?: string;
+      sub?: string;
+      exp?: number;
+      iat?: number;
+      email?: string;
+      email_verified?: boolean;
+      firebase?: { sign_in_provider?: string };
+    };
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      payload.aud !== projectId ||
+      payload.iss !== `https://securetoken.google.com/${projectId}` ||
+      !payload.sub ||
+      payload.sub.length > 128 ||
+      typeof payload.exp !== 'number' ||
+      payload.exp <= nowSec ||
+      typeof payload.iat !== 'number' ||
+      payload.iat > nowSec + 300
+    ) {
+      return null;
+    }
+
+    return {
+      uid: payload.sub,
+      email: (payload.email || '').toLowerCase(),
+      emailVerified: Boolean(payload.email_verified),
+      signInProvider: payload.firebase?.sign_in_provider || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function verifyFirebaseViaIdentityToolkit(
+  idToken: string,
+  apiKey: string
+): Promise<VerifiedFirebaseClaims | null> {
   try {
     const res = await fetch(
       `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(
-        cfg.apiKey
+        apiKey
       )}`,
       {
         method: 'POST',
@@ -234,36 +340,31 @@ export async function verifyFirebaseAdminIdToken(idToken: string): Promise<boole
         body: JSON.stringify({ idToken }),
       }
     );
-    if (!res.ok) return false;
+    if (!res.ok) return null;
     const data = (await res.json()) as {
-      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        providerUserInfo?: Array<{ providerId?: string }>;
+      }>;
     };
     const user = data.users?.[0];
-    if (!user?.localId) return false;
-
-    if (
-      user.emailVerified === true &&
-      (user.email || '').toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL
-    ) {
-      return true;
-    }
-
-    const dbId = cfg.firestoreDatabaseId || '(default)';
-    const checkUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      cfg.projectId
-    )}/databases/${encodeURIComponent(dbId)}/documents/admins/${encodeURIComponent(
-      user.localId
-    )}`;
-    const adminDocRes = await fetch(checkUrl, {
-      headers: { Authorization: `Bearer ${idToken}` },
-    });
-    return adminDocRes.ok;
+    if (!user?.localId) return null;
+    return {
+      uid: user.localId,
+      email: (user.email || '').toLowerCase(),
+      emailVerified: Boolean(user.emailVerified),
+      signInProvider: user.providerUserInfo?.[0]?.providerId || '',
+    };
   } catch {
-    return false;
+    return null;
   }
 }
 
-export async function isAuthorizedAdmin(req: VercelRequest): Promise<boolean> {
+export async function inspectAdminAuthorization(
+  req: VercelRequest
+): Promise<AdminAuthResult> {
   const rawAuth = req.headers.authorization;
   const authHeader = Array.isArray(rawAuth) ? rawAuth[0] || '' : rawAuth || '';
   const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -272,15 +373,70 @@ export async function isAuthorizedAdmin(req: VercelRequest): Promise<boolean> {
   const extraToken = (Array.isArray(rawSession) ? rawSession[0] : rawSession || '').trim();
 
   const candidates = Array.from(new Set([bearerToken, extraToken].filter(Boolean)));
-  if (candidates.length === 0) return false;
-
-  for (const tok of candidates) {
-    if (verifySessionToken(tok)) return true;
+  if (candidates.length === 0) {
+    return { authorized: false, reason: 'MISSING_TOKEN' };
   }
 
   for (const tok of candidates) {
-    if (await verifyFirebaseAdminIdToken(tok)) return true;
+    const session = verifySessionToken(tok);
+    if (session) {
+      return { authorized: true, email: session.email };
+    }
   }
 
-  return false;
+  const cfg = getFirebaseConfig();
+  const projectId = cfg.projectId || FALLBACK_FIREBASE_PROJECT_ID;
+  const dbId = cfg.firestoreDatabaseId || FALLBACK_FIRESTORE_DB_ID;
+
+  let rejectedEmail: string | undefined;
+
+  for (const tok of candidates) {
+    let claims = await verifyFirebaseJwtCryptographic(tok, projectId);
+    if (!claims && cfg.apiKey) {
+      claims = await verifyFirebaseViaIdentityToolkit(tok, cfg.apiKey);
+    }
+    if (!claims) continue;
+
+    if (
+      claims.email === BOOTSTRAPPED_ADMIN_EMAIL &&
+      (claims.emailVerified || claims.signInProvider === 'password')
+    ) {
+      return { authorized: true, email: claims.email };
+    }
+
+    try {
+      const checkUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/databases/${encodeURIComponent(dbId)}/documents/admins/${encodeURIComponent(
+        claims.uid
+      )}`;
+      const adminDocRes = await fetch(checkUrl, {
+        headers: { Authorization: `Bearer ${tok}` },
+      });
+      if (adminDocRes.ok) {
+        return { authorized: true, email: claims.email };
+      }
+    } catch {
+      // fall through
+    }
+
+    if (claims.email) {
+      rejectedEmail = claims.email;
+    }
+  }
+
+  if (rejectedEmail) {
+    return {
+      authorized: false,
+      reason: 'NOT_ADMIN_EMAIL',
+      email: rejectedEmail,
+    };
+  }
+
+  return { authorized: false, reason: 'INVALID_TOKEN' };
+}
+
+export async function isAuthorizedAdmin(req: VercelRequest): Promise<boolean> {
+  const result = await inspectAdminAuthorization(req);
+  return result.authorized;
 }

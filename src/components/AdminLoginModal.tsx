@@ -2,10 +2,14 @@ import { useEffect, useState } from 'react';
 import {
   signInWithEmailAndPassword,
   signInWithPopup,
+  signOut,
 } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
 import { ExternalLink, Lock, X } from 'lucide-react';
 import {
   auth,
+  BOOTSTRAPPED_ADMIN_EMAIL,
+  db,
   FIREBASE_PROJECT_ID,
   googleProvider,
 } from '../firebase';
@@ -64,7 +68,24 @@ export function AdminLoginModal({
     setError('');
     setLoading(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const cred = await signInWithPopup(auth, googleProvider);
+      const signedEmail = (cred.user.email || '').toLowerCase();
+      let allowed = signedEmail === BOOTSTRAPPED_ADMIN_EMAIL && cred.user.emailVerified;
+      if (!allowed) {
+        try {
+          const adminSnap = await getDoc(doc(db, 'admins', cred.user.uid));
+          allowed = adminSnap.exists();
+        } catch {
+          allowed = false;
+        }
+      }
+      if (!allowed) {
+        await signOut(auth);
+        setError(
+          `A conta Google "${signedEmail || 'selecionada'}" não tem permissão de administrador. Entre com ${BOOTSTRAPPED_ADMIN_EMAIL}.`
+        );
+        return;
+      }
       onFirebaseSuccess();
     } catch (err) {
       const code = (err as { code?: string })?.code || '';

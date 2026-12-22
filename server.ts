@@ -211,13 +211,19 @@ async function isAuthorizedUploadOrCatalog(req: Request): Promise<boolean> {
       );
       if (!lookup.ok) continue;
       const data = (await lookup.json()) as {
-        users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+        users?: Array<{
+          localId?: string;
+          email?: string;
+          emailVerified?: boolean;
+          providerUserInfo?: Array<{ providerId?: string }>;
+        }>;
       };
       const user = data.users?.[0];
       if (!user?.localId) continue;
       if (
-        user.emailVerified === true &&
-        (user.email || '').toLowerCase() === 'nonhu2490@gmail.com'
+        (user.email || '').toLowerCase() === 'nonhu2490@gmail.com' &&
+        (user.emailVerified === true ||
+          user.providerUserInfo?.[0]?.providerId === 'password')
       ) {
         return true;
       }

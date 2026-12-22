@@ -3,7 +3,7 @@ import type { ServerResponse } from 'http';
 import { put } from '@vercel/blob';
 import {
   cleanEnvValue,
-  isAuthorizedAdmin,
+  inspectAdminAuthorization,
   sendJson,
   type VercelRequest,
 } from './admin/_auth.js';
@@ -82,10 +82,15 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     return;
   }
 
-  const authorized = await isAuthorizedAdmin(req);
-  if (!authorized) {
+  const authCheck = await inspectAdminAuthorization(req);
+  if (!authCheck.authorized) {
+    const message =
+      authCheck.reason === 'NOT_ADMIN_EMAIL' && authCheck.email
+        ? `A conta conectada (${authCheck.email}) não tem permissão administrativa. Saia do painel e entre com a conta principal (nonhu2490@gmail.com).`
+        : 'Faça login novamente no painel administrativo para enviar fotos.';
     sendJson(res, 401, {
-      error: 'Faça login novamente no painel administrativo para enviar fotos.',
+      code: authCheck.reason || 'UNAUTHORIZED',
+      error: message,
     });
     return;
   }
