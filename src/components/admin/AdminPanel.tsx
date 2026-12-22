@@ -420,7 +420,7 @@ export function AdminPanel({
         {!canWriteCloud && (
           <div className="mb-5 p-4 rounded-2xl bg-[#1b1411] border border-[#3a2c26] flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
             <p className="text-xs text-[#d6ccc2] leading-relaxed">
-              Painel aberto via e-mail e senha. Para gravar pedidos e alterações na nuvem em tempo real, conecte sua conta Google ou{' '}
+              Painel aberto via e-mail e senha: fotos e alterações do cardápio são publicadas na nuvem automaticamente. Conecte sua conta Google ou{' '}
               <a
                 href={FIREBASE_PROVIDERS_URL}
                 target="_blank"
@@ -428,8 +428,8 @@ export function AdminPanel({
                 className="text-[#eab308] hover:underline inline-flex items-center gap-0.5"
               >
                 ative E-mail/Senha no Firebase <ExternalLink className="w-3 h-3" />
-              </a>
-              .
+              </a>{' '}
+              para acompanhar pedidos ao vivo.
             </p>
             <button
               onClick={handleConnectGoogle}

@@ -12,6 +12,7 @@ import {
   setDoc,
   updateDoc,
   writeBatch,
+  type Timestamp,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import {
@@ -35,6 +36,26 @@ import type {
   StoreSettings,
 } from '../types';
 
+interface CloudCatalogSnapshot {
+  settings: StoreSettings;
+  categories: Category[];
+  menuItems: MenuItem[];
+  neighborhoods: Neighborhood[];
+}
+
+interface BlobCatalogResponse extends Partial<CloudCatalogSnapshot> {
+  exists?: boolean;
+  updatedAtMs?: number;
+}
+
+function getTimestampMillis(value: unknown): number {
+  const ts = value as Timestamp | undefined;
+  if (ts && typeof ts.toMillis === 'function') {
+    return ts.toMillis();
+  }
+  return 0;
+}
+
 export function useStoreData(canWriteCloud = false, serverToken?: string | null) {
   const [settings, setSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
   const [categories, setCategories] = useState<Category[]>(DEFAULT_CATEGORIES);
@@ -43,17 +64,77 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
   const [syncedFromCloud, setSyncedFromCloud] = useState(false);
   const [loadingCloud, setLoadingCloud] = useState(true);
 
+  const buildAuthHeaders = useCallback(
+    async (forceRefreshFirebase = false): Promise<Record<string, string>> => {
+      const headers: Record<string, string> = {};
+      let firebaseToken = '';
+      if (auth.currentUser) {
+        try {
+          firebaseToken = await auth.currentUser.getIdToken(forceRefreshFirebase);
+        } catch {
+          firebaseToken = '';
+        }
+      }
+      const primary = firebaseToken || serverToken || '';
+      if (primary) {
+        headers.Authorization = `Bearer ${primary}`;
+      }
+      if (serverToken) {
+        headers['x-admin-session'] = serverToken;
+      }
+      return headers;
+    },
+    [serverToken]
+  );
+
+  const pushCatalogToBlob = useCallback(
+    async (snapshot: CloudCatalogSnapshot): Promise<void> => {
+      const headers = await buildAuthHeaders(false);
+      if (!headers.Authorization && !headers['x-admin-session']) {
+        throw new Error('Faça login no painel administrativo para salvar alterações na nuvem.');
+      }
+
+      const sendRequest = (authHeaders: Record<string, string>) =>
+        fetch('/api/catalog', {
+          method: 'POST',
+          headers: {
+            ...authHeaders,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(snapshot),
+        });
+
+      let res = await sendRequest(headers);
+      if (res.status === 401 && auth.currentUser) {
+        const refreshedHeaders = await buildAuthHeaders(true);
+        res = await sendRequest(refreshedHeaders);
+      }
+
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(
+          errData.error || 'Não foi possível salvar as alterações no servidor.'
+        );
+      }
+    },
+    [buildAuthHeaders]
+  );
+
   const loadCatalogFromFirestore = useCallback(async () => {
     setLoadingCloud(true);
     try {
-      const [settingsSnap, catsSnap, itemsSnap, hoodsSnap] = await Promise.all([
+      const [settingsSnap, catsSnap, itemsSnap, hoodsSnap, blobCatalog] = await Promise.all([
         getDoc(doc(db, 'storeSettings', 'main')),
         getDocs(query(collection(db, 'categories'), orderBy('order'), limit(50))),
         getDocs(query(collection(db, 'menuItems'), orderBy('order'), limit(200))),
         getDocs(query(collection(db, 'neighborhoods'), orderBy('name'), limit(200))),
+        fetch('/api/catalog', { cache: 'no-store' })
+          .then((r) => (r.ok ? (r.json() as Promise<BlobCatalogResponse>) : null))
+          .catch(() => null),
       ]);
 
-      let anyCloudData = false;
+      let anyFirestoreData = false;
+      let firestoreUpdatedAtMs = 0;
 
       const legacyItemIds = new Set([
         'alcatrina-especial',
@@ -66,10 +147,19 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
         itemsSnap.docs.some((d) => legacyItemIds.has(d.id)) ||
         catsSnap.docs.some((d) => legacyCategoryIds.has(d.id));
 
+      let fsSettings: StoreSettings | null = null;
+      let fsCategories: Category[] | null = null;
+      let fsMenuItems: MenuItem[] | null = null;
+      let fsNeighborhoods: Neighborhood[] | null = null;
+
       if (settingsSnap.exists() && !cloudHasLegacyMenu) {
-        anyCloudData = true;
+        anyFirestoreData = true;
+        firestoreUpdatedAtMs = Math.max(
+          firestoreUpdatedAtMs,
+          getTimestampMillis(settingsSnap.data().updatedAt)
+        );
         const data = settingsSnap.data() as Partial<StoreSettings>;
-        setSettings({
+        fsSettings = {
           ...DEFAULT_STORE_SETTINGS,
           ...data,
           closedDays: Array.isArray(data.closedDays)
@@ -79,31 +169,87 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
             Array.isArray(data.paymentMethods) && data.paymentMethods.length > 0
               ? data.paymentMethods
               : DEFAULT_STORE_SETTINGS.paymentMethods,
-        });
+        };
       }
 
       if (!catsSnap.empty && !cloudHasLegacyMenu) {
-        anyCloudData = true;
-        setCategories(
-          catsSnap.docs.map((d) => ({ ...(d.data() as Category), id: d.id }))
-        );
+        anyFirestoreData = true;
+        for (const d of catsSnap.docs) {
+          firestoreUpdatedAtMs = Math.max(
+            firestoreUpdatedAtMs,
+            getTimestampMillis(d.data().updatedAt)
+          );
+        }
+        fsCategories = catsSnap.docs.map((d) => ({ ...(d.data() as Category), id: d.id }));
       }
 
       if (!itemsSnap.empty && !cloudHasLegacyMenu) {
-        anyCloudData = true;
-        setMenuItems(
-          itemsSnap.docs.map((d) => ({ ...(d.data() as MenuItem), id: d.id }))
-        );
+        anyFirestoreData = true;
+        for (const d of itemsSnap.docs) {
+          firestoreUpdatedAtMs = Math.max(
+            firestoreUpdatedAtMs,
+            getTimestampMillis(d.data().updatedAt)
+          );
+        }
+        fsMenuItems = itemsSnap.docs.map((d) => ({ ...(d.data() as MenuItem), id: d.id }));
       }
 
       if (!hoodsSnap.empty) {
-        anyCloudData = true;
-        setNeighborhoods(
-          hoodsSnap.docs.map((d) => ({ ...(d.data() as Neighborhood), id: d.id }))
-        );
+        anyFirestoreData = true;
+        for (const d of hoodsSnap.docs) {
+          firestoreUpdatedAtMs = Math.max(
+            firestoreUpdatedAtMs,
+            getTimestampMillis(d.data().updatedAt)
+          );
+        }
+        fsNeighborhoods = hoodsSnap.docs.map((d) => ({
+          ...(d.data() as Neighborhood),
+          id: d.id,
+        }));
       }
 
-      setSyncedFromCloud(anyCloudData && !cloudHasLegacyMenu);
+      const blobValid = Boolean(
+        blobCatalog?.exists &&
+          blobCatalog.settings &&
+          Array.isArray(blobCatalog.menuItems) &&
+          blobCatalog.menuItems.length > 0
+      );
+      const blobUpdatedAtMs = Number(blobCatalog?.updatedAtMs || 0);
+
+      // Prefer Blob catalog snapshot when it is newer than Firestore (e.g. edited via e-mail/senha)
+      if (blobValid && (!anyFirestoreData || blobUpdatedAtMs > firestoreUpdatedAtMs)) {
+        const sData = blobCatalog!.settings!;
+        setSettings({
+          ...DEFAULT_STORE_SETTINGS,
+          ...sData,
+          closedDays: Array.isArray(sData.closedDays)
+            ? sData.closedDays
+            : DEFAULT_STORE_SETTINGS.closedDays,
+          paymentMethods:
+            Array.isArray(sData.paymentMethods) && sData.paymentMethods.length > 0
+              ? sData.paymentMethods
+              : DEFAULT_STORE_SETTINGS.paymentMethods,
+        });
+        if (Array.isArray(blobCatalog!.categories) && blobCatalog!.categories.length > 0) {
+          setCategories(blobCatalog!.categories);
+        }
+        setMenuItems(blobCatalog!.menuItems!);
+        if (
+          Array.isArray(blobCatalog!.neighborhoods) &&
+          blobCatalog!.neighborhoods.length > 0
+        ) {
+          setNeighborhoods(blobCatalog!.neighborhoods);
+        }
+        setSyncedFromCloud(true);
+        return;
+      }
+
+      if (fsSettings) setSettings(fsSettings);
+      if (fsCategories) setCategories(fsCategories);
+      if (fsMenuItems) setMenuItems(fsMenuItems);
+      if (fsNeighborhoods) setNeighborhoods(fsNeighborhoods);
+
+      setSyncedFromCloud(anyFirestoreData && !cloudHasLegacyMenu);
     } catch (error) {
       // Offline or unseeded fallback: keep bundled catalog visible so 3G/offline users are never blocked
       console.warn('Usando cardápio local/cache:', error);
@@ -117,13 +263,25 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
   }, [loadCatalogFromFirestore]);
 
   const seedInitialDataToFirestore = useCallback(async () => {
+    const nextSnapshot: CloudCatalogSnapshot = {
+      settings: DEFAULT_STORE_SETTINGS,
+      categories: DEFAULT_CATEGORIES,
+      menuItems: DEFAULT_MENU_ITEMS,
+      neighborhoods: DEFAULT_NEIGHBORHOODS,
+    };
+
     if (!canWriteCloud) {
+      if (serverToken) {
+        await pushCatalogToBlob(nextSnapshot);
+        setSyncedFromCloud(true);
+      }
       setSettings(DEFAULT_STORE_SETTINGS);
       setCategories(DEFAULT_CATEGORIES);
       setMenuItems(DEFAULT_MENU_ITEMS);
       setNeighborhoods(DEFAULT_NEIGHBORHOODS);
       return;
     }
+
     try {
       const [existingCatsSnap, existingItemsSnap] = await Promise.all([
         getDocs(query(collection(db, 'categories'), limit(200))),
@@ -166,7 +324,6 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
 
       await batch1.commit();
 
-      // Batch neighborhoods separately to stay comfortably under Firestore batch limits
       const batch2 = writeBatch(db);
       for (const hood of DEFAULT_NEIGHBORHOODS) {
         batch2.set(doc(db, 'neighborhoods', hood.id), {
@@ -184,201 +341,305 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'storeSettings/main');
     }
-  }, [canWriteCloud]);
+  }, [canWriteCloud, pushCatalogToBlob, serverToken]);
 
-  const saveSettings = useCallback(async (next: StoreSettings) => {
-    if (!canWriteCloud) {
-      setSettings(next);
-      return;
-    }
-    try {
-      const payload = {
-        name: next.name.trim().slice(0, 80),
-        altName: (next.altName || '').trim().slice(0, 80),
-        address: next.address.trim().slice(0, 200),
-        phoneDisplay: next.phoneDisplay.trim().slice(0, 30),
-        whatsappNumber: next.whatsappNumber.replace(/\D/g, '').slice(0, 15),
-        openTime: next.openTime.slice(0, 5),
-        closeTime: next.closeTime.slice(0, 5),
-        closedDays: next.closedDays.slice(0, 7),
-        minOrder: Math.max(0, Number(next.minOrder) || 0),
-        deliveryTimeMin: Math.max(1, Number(next.deliveryTimeMin) || 1),
-        deliveryTimeMax: Math.max(
-          Math.max(1, Number(next.deliveryTimeMin) || 1),
-          Number(next.deliveryTimeMax) || 30
-        ),
-        paymentMethods: next.paymentMethods.filter((m) => m.trim()).slice(0, 10),
-        instagramUrl: (next.instagramUrl || '').trim().slice(0, 300),
-        facebookUrl: (next.facebookUrl || '').trim().slice(0, 300),
-        whatsappHeaderMessage: (next.whatsappHeaderMessage || '').trim().slice(0, 300),
-        whatsappFooterMessage: (next.whatsappFooterMessage || '').trim().slice(0, 300),
-        heroTitle: (next.heroTitle || '').trim().slice(0, 120),
-        heroSubtitle: (next.heroSubtitle || '').trim().slice(0, 240),
-        heroPrice: Math.max(0, Number(next.heroPrice) || 0),
-        heroBannerUrl: (next.heroBannerUrl || '').trim().slice(0, 500),
-        logoUrl: (next.logoUrl || '').trim().slice(0, 500),
-        updatedAt: serverTimestamp(),
-      };
-      await setDoc(doc(db, 'storeSettings', 'main'), payload);
-      setSettings(next);
-      setSyncedFromCloud(true);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'storeSettings/main');
-    }
-  }, [canWriteCloud]);
+  const saveSettings = useCallback(
+    async (next: StoreSettings) => {
+      if (!canWriteCloud) {
+        if (serverToken) {
+          await pushCatalogToBlob({
+            settings: next,
+            categories,
+            menuItems,
+            neighborhoods,
+          });
+          setSyncedFromCloud(true);
+        }
+        setSettings(next);
+        return;
+      }
+      try {
+        const payload = {
+          name: next.name.trim().slice(0, 80),
+          altName: (next.altName || '').trim().slice(0, 80),
+          address: next.address.trim().slice(0, 200),
+          phoneDisplay: next.phoneDisplay.trim().slice(0, 30),
+          whatsappNumber: next.whatsappNumber.replace(/\D/g, '').slice(0, 15),
+          openTime: next.openTime.slice(0, 5),
+          closeTime: next.closeTime.slice(0, 5),
+          closedDays: next.closedDays.slice(0, 7),
+          minOrder: Math.max(0, Number(next.minOrder) || 0),
+          deliveryTimeMin: Math.max(1, Number(next.deliveryTimeMin) || 1),
+          deliveryTimeMax: Math.max(
+            Math.max(1, Number(next.deliveryTimeMin) || 1),
+            Number(next.deliveryTimeMax) || 30
+          ),
+          paymentMethods: next.paymentMethods.filter((m) => m.trim()).slice(0, 10),
+          instagramUrl: (next.instagramUrl || '').trim().slice(0, 300),
+          facebookUrl: (next.facebookUrl || '').trim().slice(0, 300),
+          whatsappHeaderMessage: (next.whatsappHeaderMessage || '').trim().slice(0, 300),
+          whatsappFooterMessage: (next.whatsappFooterMessage || '').trim().slice(0, 300),
+          heroTitle: (next.heroTitle || '').trim().slice(0, 120),
+          heroSubtitle: (next.heroSubtitle || '').trim().slice(0, 240),
+          heroPrice: Math.max(0, Number(next.heroPrice) || 0),
+          heroBannerUrl: (next.heroBannerUrl || '').trim().slice(0, 500),
+          logoUrl: (next.logoUrl || '').trim().slice(0, 500),
+          updatedAt: serverTimestamp(),
+        };
+        await setDoc(doc(db, 'storeSettings', 'main'), payload);
+        setSettings(next);
+        setSyncedFromCloud(true);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, 'storeSettings/main');
+      }
+    },
+    [canWriteCloud, categories, menuItems, neighborhoods, pushCatalogToBlob, serverToken]
+  );
 
-  const saveCategory = useCallback(async (category: Category) => {
-    const updateLocal = () =>
-      setCategories((prev) => {
+  const saveCategory = useCallback(
+    async (category: Category) => {
+      const computeNext = (prev: Category[]) => {
         const idx = prev.findIndex((c) => c.id === category.id);
         const next = idx >= 0 ? [...prev] : [...prev, category];
         if (idx >= 0) next[idx] = category;
         return next.sort((a, b) => a.order - b.order);
-      });
+      };
 
-    if (!canWriteCloud) {
-      updateLocal();
-      return;
-    }
-    try {
-      await setDoc(doc(db, 'categories', category.id), {
-        id: category.id,
-        name: category.name.trim().slice(0, 80),
-        slug: category.slug.slice(0, 80),
-        order: Number(category.order) || 0,
-        active: Boolean(category.active),
-        updatedAt: serverTimestamp(),
-      });
-      updateLocal();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `categories/${category.id}`);
-    }
-  }, [canWriteCloud]);
+      if (!canWriteCloud) {
+        const nextCats = computeNext(categories);
+        if (serverToken) {
+          await pushCatalogToBlob({
+            settings,
+            categories: nextCats,
+            menuItems,
+            neighborhoods,
+          });
+          setSyncedFromCloud(true);
+        }
+        setCategories(nextCats);
+        return;
+      }
+      try {
+        await setDoc(doc(db, 'categories', category.id), {
+          id: category.id,
+          name: category.name.trim().slice(0, 80),
+          slug: category.slug.slice(0, 80),
+          order: Number(category.order) || 0,
+          active: Boolean(category.active),
+          updatedAt: serverTimestamp(),
+        });
+        setCategories(computeNext);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `categories/${category.id}`);
+      }
+    },
+    [canWriteCloud, categories, menuItems, neighborhoods, pushCatalogToBlob, serverToken, settings]
+  );
 
-  const removeCategory = useCallback(async (categoryId: string) => {
-    if (!canWriteCloud) {
-      setCategories((prev) => prev.filter((c) => c.id !== categoryId));
-      return;
-    }
-    try {
-      await deleteDoc(doc(db, 'categories', categoryId));
-      setCategories((prev) => prev.filter((c) => c.id !== categoryId));
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `categories/${categoryId}`);
-    }
-  }, [canWriteCloud]);
+  const removeCategory = useCallback(
+    async (categoryId: string) => {
+      if (!canWriteCloud) {
+        const nextCats = categories.filter((c) => c.id !== categoryId);
+        if (serverToken) {
+          await pushCatalogToBlob({
+            settings,
+            categories: nextCats,
+            menuItems,
+            neighborhoods,
+          });
+          setSyncedFromCloud(true);
+        }
+        setCategories(nextCats);
+        return;
+      }
+      try {
+        await deleteDoc(doc(db, 'categories', categoryId));
+        setCategories((prev) => prev.filter((c) => c.id !== categoryId));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `categories/${categoryId}`);
+      }
+    },
+    [canWriteCloud, categories, menuItems, neighborhoods, pushCatalogToBlob, serverToken, settings]
+  );
 
-  const saveMenuItem = useCallback(async (item: MenuItem) => {
-    const updateLocal = () =>
-      setMenuItems((prev) => {
+  const saveMenuItem = useCallback(
+    async (item: MenuItem) => {
+      const computeNext = (prev: MenuItem[]) => {
         const idx = prev.findIndex((i) => i.id === item.id);
         const next = idx >= 0 ? [...prev] : [...prev, item];
         if (idx >= 0) next[idx] = item;
         return next.sort((a, b) => a.order - b.order);
-      });
-
-    if (!canWriteCloud) {
-      updateLocal();
-      return;
-    }
-    try {
-      const payload: Record<string, unknown> = {
-        id: item.id,
-        categoryId: item.categoryId,
-        name: item.name.trim().slice(0, 100),
-        description: item.description.trim().slice(0, 360),
-        price: Math.max(0, Number(item.price) || 0),
-        available: Boolean(item.available),
-        featured: Boolean(item.featured),
-        order: Number(item.order) || 0,
-        optionGroups: (item.optionGroups || []).slice(0, 6),
-        updatedAt: serverTimestamp(),
       };
-      if (typeof item.originalPrice === 'number' && item.originalPrice > 0) {
-        payload.originalPrice = item.originalPrice;
+
+      if (!canWriteCloud) {
+        const nextItems = computeNext(menuItems);
+        if (serverToken) {
+          await pushCatalogToBlob({
+            settings,
+            categories,
+            menuItems: nextItems,
+            neighborhoods,
+          });
+          setSyncedFromCloud(true);
+        }
+        setMenuItems(nextItems);
+        return;
       }
-      if (item.imageUrl && item.imageUrl.trim()) {
-        payload.imageUrl = item.imageUrl.trim().slice(0, 500);
+      try {
+        const payload: Record<string, unknown> = {
+          id: item.id,
+          categoryId: item.categoryId,
+          name: item.name.trim().slice(0, 100),
+          description: item.description.trim().slice(0, 360),
+          price: Math.max(0, Number(item.price) || 0),
+          available: Boolean(item.available),
+          featured: Boolean(item.featured),
+          order: Number(item.order) || 0,
+          optionGroups: (item.optionGroups || []).slice(0, 6),
+          updatedAt: serverTimestamp(),
+        };
+        if (typeof item.originalPrice === 'number' && item.originalPrice > 0) {
+          payload.originalPrice = item.originalPrice;
+        }
+        if (item.imageUrl && item.imageUrl.trim()) {
+          payload.imageUrl = item.imageUrl.trim().slice(0, 500);
+        }
+        if (item.popularLabel && item.popularLabel.trim()) {
+          payload.popularLabel = item.popularLabel.trim().slice(0, 40);
+        }
+
+        await setDoc(doc(db, 'menuItems', item.id), payload);
+        setMenuItems(computeNext);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `menuItems/${item.id}`);
       }
-      if (item.popularLabel && item.popularLabel.trim()) {
-        payload.popularLabel = item.popularLabel.trim().slice(0, 40);
+    },
+    [canWriteCloud, categories, menuItems, neighborhoods, pushCatalogToBlob, serverToken, settings]
+  );
+
+  const toggleMenuItemAvailability = useCallback(
+    async (item: MenuItem) => {
+      const nextAvailable = !item.available;
+      if (!canWriteCloud) {
+        const nextItems = menuItems.map((i) =>
+          i.id === item.id ? { ...i, available: nextAvailable } : i
+        );
+        if (serverToken) {
+          await pushCatalogToBlob({
+            settings,
+            categories,
+            menuItems: nextItems,
+            neighborhoods,
+          });
+          setSyncedFromCloud(true);
+        }
+        setMenuItems(nextItems);
+        return;
       }
+      try {
+        await updateDoc(doc(db, 'menuItems', item.id), {
+          available: nextAvailable,
+          updatedAt: serverTimestamp(),
+        });
+        setMenuItems((prev) =>
+          prev.map((i) => (i.id === item.id ? { ...i, available: nextAvailable } : i))
+        );
+      } catch (error) {
+        await saveMenuItem({ ...item, available: nextAvailable });
+        console.warn('Item sincronizado automaticamente:', error);
+      }
+    },
+    [
+      canWriteCloud,
+      categories,
+      menuItems,
+      neighborhoods,
+      pushCatalogToBlob,
+      saveMenuItem,
+      serverToken,
+      settings,
+    ]
+  );
 
-      await setDoc(doc(db, 'menuItems', item.id), payload);
-      updateLocal();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `menuItems/${item.id}`);
-    }
-  }, [canWriteCloud]);
+  const removeMenuItem = useCallback(
+    async (itemId: string) => {
+      if (!canWriteCloud) {
+        const nextItems = menuItems.filter((i) => i.id !== itemId);
+        if (serverToken) {
+          await pushCatalogToBlob({
+            settings,
+            categories,
+            menuItems: nextItems,
+            neighborhoods,
+          });
+          setSyncedFromCloud(true);
+        }
+        setMenuItems(nextItems);
+        return;
+      }
+      try {
+        await deleteDoc(doc(db, 'menuItems', itemId));
+        setMenuItems((prev) => prev.filter((i) => i.id !== itemId));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `menuItems/${itemId}`);
+      }
+    },
+    [canWriteCloud, categories, menuItems, neighborhoods, pushCatalogToBlob, serverToken, settings]
+  );
 
-  const toggleMenuItemAvailability = useCallback(async (item: MenuItem) => {
-    const nextAvailable = !item.available;
-    if (!canWriteCloud) {
-      setMenuItems((prev) =>
-        prev.map((i) => (i.id === item.id ? { ...i, available: nextAvailable } : i))
-      );
-      return;
-    }
-    try {
-      await updateDoc(doc(db, 'menuItems', item.id), {
-        available: nextAvailable,
-        updatedAt: serverTimestamp(),
-      });
-      setMenuItems((prev) =>
-        prev.map((i) => (i.id === item.id ? { ...i, available: nextAvailable } : i))
-      );
-    } catch (error) {
-      // If item not synced to cloud yet, create it cleanly
-      await saveMenuItem({ ...item, available: nextAvailable });
-      console.warn('Item sincronizado automaticamente:', error);
-    }
-  }, [canWriteCloud, saveMenuItem]);
-
-  const removeMenuItem = useCallback(async (itemId: string) => {
-    if (!canWriteCloud) {
-      setMenuItems((prev) => prev.filter((i) => i.id !== itemId));
-      return;
-    }
-    try {
-      await deleteDoc(doc(db, 'menuItems', itemId));
-      setMenuItems((prev) => prev.filter((i) => i.id !== itemId));
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `menuItems/${itemId}`);
-    }
-  }, [canWriteCloud]);
-
-  const saveNeighborhood = useCallback(async (hood: Neighborhood) => {
-    const updateLocal = () =>
-      setNeighborhoods((prev) => {
+  const saveNeighborhood = useCallback(
+    async (hood: Neighborhood) => {
+      const computeNext = (prev: Neighborhood[]) => {
         const idx = prev.findIndex((h) => h.id === hood.id);
         const next = idx >= 0 ? [...prev] : [...prev, hood];
         if (idx >= 0) next[idx] = hood;
         return next.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
-      });
+      };
 
-    if (!canWriteCloud) {
-      updateLocal();
-      return;
-    }
-    try {
-      await setDoc(doc(db, 'neighborhoods', hood.id), {
-        id: hood.id,
-        name: hood.name.trim().slice(0, 100),
-        fee: Math.max(0, Math.min(500, Number(hood.fee) || 0)),
-        active: Boolean(hood.active),
-        updatedAt: serverTimestamp(),
-      });
-      updateLocal();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `neighborhoods/${hood.id}`);
-    }
-  }, [canWriteCloud]);
+      if (!canWriteCloud) {
+        const nextHoods = computeNext(neighborhoods);
+        if (serverToken) {
+          await pushCatalogToBlob({
+            settings,
+            categories,
+            menuItems,
+            neighborhoods: nextHoods,
+          });
+          setSyncedFromCloud(true);
+        }
+        setNeighborhoods(nextHoods);
+        return;
+      }
+      try {
+        await setDoc(doc(db, 'neighborhoods', hood.id), {
+          id: hood.id,
+          name: hood.name.trim().slice(0, 100),
+          fee: Math.max(0, Math.min(500, Number(hood.fee) || 0)),
+          active: Boolean(hood.active),
+          updatedAt: serverTimestamp(),
+        });
+        setNeighborhoods(computeNext);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `neighborhoods/${hood.id}`);
+      }
+    },
+    [canWriteCloud, categories, menuItems, neighborhoods, pushCatalogToBlob, serverToken, settings]
+  );
 
   const batchUpdateNeighborhoodFees = useCallback(
     async (fee: number) => {
       const safeFee = Math.max(0, Math.min(500, Number(fee) || 0));
       const updated = neighborhoods.map((h) => ({ ...h, fee: safeFee }));
       if (!canWriteCloud) {
+        if (serverToken) {
+          await pushCatalogToBlob({
+            settings,
+            categories,
+            menuItems,
+            neighborhoods: updated,
+          });
+          setSyncedFromCloud(true);
+        }
         setNeighborhoods(updated);
         return;
       }
@@ -399,36 +660,32 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
         handleFirestoreError(error, OperationType.WRITE, 'neighborhoods');
       }
     },
-    [canWriteCloud, neighborhoods]
+    [canWriteCloud, categories, menuItems, neighborhoods, pushCatalogToBlob, serverToken, settings]
   );
 
   const uploadMediaFile = useCallback(
     async (file: File, folder = 'products'): Promise<string> => {
       const prepared = await prepareImageForUpload(file);
 
-      let bearerToken = '';
-      if (auth.currentUser) {
-        try {
-          bearerToken = await auth.currentUser.getIdToken();
-        } catch {
-          bearerToken = '';
-        }
-      }
-      if (!bearerToken && serverToken) {
-        bearerToken = serverToken;
-      }
-
-      // 1. Upload via Vercel Blob API (public global CDN URL visible to every customer)
-      if (bearerToken) {
-        const res = await fetch('/api/upload', {
+      const postToUploadApi = async (authHeaders: Record<string, string>) =>
+        fetch('/api/upload', {
           method: 'POST',
           headers: {
-            Authorization: `Bearer ${bearerToken}`,
+            ...authHeaders,
             'Content-Type': prepared.contentType,
             'x-upload-folder': folder,
           },
           body: prepared.blob,
         });
+
+      const headers = await buildAuthHeaders(false);
+      if (headers.Authorization || headers['x-admin-session']) {
+        let res = await postToUploadApi(headers);
+
+        if (res.status === 401 && auth.currentUser) {
+          const refreshedHeaders = await buildAuthHeaders(true);
+          res = await postToUploadApi(refreshedHeaders);
+        }
 
         const data = (await res.json().catch(() => ({}))) as {
           url?: string;
@@ -442,11 +699,13 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
 
         // Only fall back to Firebase Storage if Vercel Blob isn't configured in this env
         if (res.status !== 503 && data.code !== 'BLOB_NOT_CONFIGURED') {
-          throw new Error(data.error || 'Não foi possível enviar a imagem para a Vercel Blob.');
+          throw new Error(
+            data.error || 'Não foi possível enviar a imagem para a Vercel Blob.'
+          );
         }
       }
 
-      // 2. Fallback to Firebase Storage (only when signed in with Firebase Auth)
+      // Fallback to Firebase Storage (only when signed in with Firebase Auth)
       if (auth.currentUser) {
         const storagePath = `roberts-grill/${folder}/${Date.now()}-${Math.random()
           .toString(36)
@@ -460,7 +719,7 @@ export function useStoreData(canWriteCloud = false, serverToken?: string | null)
         'Para enviar fotos da galeria e aparecer para todos os clientes, confirme que o Vercel Blob está conectado (BLOB_READ_WRITE_TOKEN) ou entre com Google.'
       );
     },
-    [serverToken]
+    [buildAuthHeaders]
   );
 
   return {

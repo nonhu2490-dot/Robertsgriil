@@ -2,21 +2,38 @@ import 'dotenv/config';
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
+import { createRequire } from 'module';
 import path from 'path';
+import { Readable } from 'stream';
+import type { ReadableStream as NodeReadableStream } from 'stream/web';
 import { fileURLToPath } from 'url';
-import { put } from '@vercel/blob';
+import { get, put } from '@vercel/blob';
 
+const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// Ephemeral signing key fallback if SESSION_SECRET is not provided in env
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
-    ? process.env.SESSION_SECRET.trim()
-    : crypto.randomBytes(32).toString('hex');
+function resolveSessionSecret(): string {
+  const explicit = cleanEnvValue(process.env.SESSION_SECRET);
+  if (explicit.length >= 16) {
+    return explicit;
+  }
+  const adminPass = cleanEnvValue(process.env.ADMIN_PASSWORD);
+  const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+  const adminEmail = cleanEnvValue(process.env.ADMIN_EMAIL).toLowerCase();
+  if (adminPass || blobToken) {
+    return crypto
+      .createHmac('sha256', 'roberts-grill-session-secret-v1')
+      .update(`${adminEmail}|${adminPass}|${blobToken}`)
+      .digest('hex');
+  }
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const SESSION_SECRET = resolveSessionSecret();
 
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -156,10 +173,75 @@ function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 120;
 }
 
+async function isAuthorizedUploadOrCatalog(req: Request): Promise<boolean> {
+  const authHeader = req.headers.authorization || '';
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const rawSession = req.headers['x-admin-session'];
+  const extraToken = (Array.isArray(rawSession) ? rawSession[0] : rawSession || '').trim();
+  const candidates = Array.from(new Set([bearerToken, extraToken].filter(Boolean)));
+  if (candidates.length === 0) return false;
+
+  for (const tok of candidates) {
+    if (verifySessionToken(tok)) return true;
+  }
+
+  let cfg: { apiKey?: string; projectId?: string; firestoreDatabaseId?: string } = {};
+  try {
+    cfg = require('./firebase-applet-config.json') as typeof cfg;
+  } catch {
+    try {
+      cfg = JSON.parse(
+        fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8')
+      ) as typeof cfg;
+    } catch {
+      cfg = {};
+    }
+  }
+  if (!cfg.apiKey || !cfg.projectId) return false;
+
+  for (const idToken of candidates) {
+    try {
+      const lookup = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cfg.apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        }
+      );
+      if (!lookup.ok) continue;
+      const data = (await lookup.json()) as {
+        users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+      };
+      const user = data.users?.[0];
+      if (!user?.localId) continue;
+      if (
+        user.emailVerified === true &&
+        (user.email || '').toLowerCase() === 'nonhu2490@gmail.com'
+      ) {
+        return true;
+      }
+      const dbId = cfg.firestoreDatabaseId || '(default)';
+      const adminDocRes = await fetch(
+        `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+          cfg.projectId
+        )}/databases/${encodeURIComponent(dbId)}/documents/admins/${encodeURIComponent(
+          user.localId
+        )}`,
+        { headers: { Authorization: `Bearer ${idToken}` } }
+      );
+      if (adminDocRes.ok) return true;
+    } catch {
+      // continue checking other candidates
+    }
+  }
+  return false;
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '512kb' }));
+  app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/admin/status', (_req: Request, res: Response) => {
     res.json(getAuthStatus());
@@ -268,53 +350,20 @@ async function startServer() {
     '/api/upload',
     express.raw({ type: 'image/*', limit: '4.5mb' }),
     async (req: Request, res: Response) => {
+      const authorized = await isAuthorizedUploadOrCatalog(req);
+      if (!authorized) {
+        res.status(401).json({
+          error: 'Faça login novamente no painel administrativo para enviar fotos.',
+        });
+        return;
+      }
+
       const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
       if (!blobToken) {
         res.status(503).json({
           code: 'BLOB_NOT_CONFIGURED',
           error: 'BLOB_READ_WRITE_TOKEN não está configurado neste servidor.',
         });
-        return;
-      }
-
-      const authHeader = req.headers.authorization || '';
-      const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-      let authorized = Boolean(token && verifySessionToken(token));
-
-      if (!authorized && token) {
-        try {
-          const cfg = JSON.parse(
-            fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8')
-          ) as { apiKey?: string; projectId?: string; firestoreDatabaseId?: string };
-          if (cfg.apiKey) {
-            const lookup = await fetch(
-              `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cfg.apiKey)}`,
-              {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ idToken: token }),
-              }
-            );
-            if (lookup.ok) {
-              const data = (await lookup.json()) as {
-                users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
-              };
-              const user = data.users?.[0];
-              if (
-                user?.emailVerified === true &&
-                (user.email || '').toLowerCase() === 'nonhu2490@gmail.com'
-              ) {
-                authorized = true;
-              }
-            }
-          }
-        } catch {
-          authorized = false;
-        }
-      }
-
-      if (!authorized) {
-        res.status(401).json({ error: 'Sessão administrativa necessária para enviar fotos.' });
         return;
       }
 
@@ -370,11 +419,163 @@ async function startServer() {
           token: blobToken,
         });
         res.json({ url: blob.url, provider: 'vercel-blob' });
-      } catch {
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (rawMsg.includes('private')) {
+          try {
+            const privateBlob = await put(pathname, buffer, {
+              access: 'private',
+              contentType: detectedMime,
+              addRandomSuffix: true,
+              token: blobToken,
+            });
+            res.json({
+              url: `/api/media?p=${encodeURIComponent(privateBlob.pathname)}`,
+              provider: 'vercel-blob-private',
+            });
+            return;
+          } catch {
+            // Fall through
+          }
+        }
         res.status(500).json({ error: 'Falha ao salvar imagem no Vercel Blob.' });
       }
     }
   );
+
+  app.get('/api/media', async (req: Request, res: Response) => {
+    const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+    const pathname = typeof req.query.p === 'string' ? req.query.p.trim() : '';
+    if (
+      !blobToken ||
+      !pathname ||
+      pathname.includes('..') ||
+      !/^roberts-grill\/(products|branding)\/[a-zA-Z0-9._-]+$/.test(pathname)
+    ) {
+      res.status(404).end();
+      return;
+    }
+    try {
+      let result = null;
+      try {
+        result = await get(pathname, { access: 'private', token: blobToken });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (msg.includes('public')) {
+          result = await get(pathname, { access: 'public', token: blobToken });
+        } else {
+          throw err;
+        }
+      }
+      if (!result || result.statusCode !== 200 || !result.stream) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('Content-Type', result.blob.contentType || 'image/jpeg');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      Readable.fromWeb(result.stream as unknown as NodeReadableStream).pipe(res);
+    } catch {
+      res.status(404).end();
+    }
+  });
+
+  app.get('/api/catalog', async (_req: Request, res: Response) => {
+    const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+    if (!blobToken) {
+      res.json({ exists: false });
+      return;
+    }
+    try {
+      let result = null;
+      try {
+        result = await get('roberts-grill/catalog-v1.json', {
+          access: 'public',
+          useCache: false,
+          token: blobToken,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (msg.includes('private')) {
+          result = await get('roberts-grill/catalog-v1.json', {
+            access: 'private',
+            useCache: false,
+            token: blobToken,
+          });
+        } else {
+          res.json({ exists: false });
+          return;
+        }
+      }
+      if (!result || result.statusCode !== 200 || !result.stream) {
+        res.json({ exists: false });
+        return;
+      }
+      const parsed = (await new globalThis.Response(result.stream).json()) as Record<string, unknown>;
+      res.json({ exists: true, ...parsed });
+    } catch {
+      res.json({ exists: false });
+    }
+  });
+
+  app.post('/api/catalog', async (req: Request, res: Response) => {
+    const authorized = await isAuthorizedUploadOrCatalog(req);
+    if (!authorized) {
+      res.status(401).json({
+        error: 'Faça login novamente no painel administrativo para salvar o cardápio.',
+      });
+      return;
+    }
+    const blobToken = cleanEnvValue(process.env.BLOB_READ_WRITE_TOKEN);
+    if (!blobToken) {
+      res.status(503).json({
+        code: 'BLOB_NOT_CONFIGURED',
+        error: 'BLOB_READ_WRITE_TOKEN não está configurado neste servidor.',
+      });
+      return;
+    }
+    const body = req.body as Record<string, unknown>;
+    if (!body?.settings || !Array.isArray(body.menuItems) || !Array.isArray(body.categories)) {
+      res.status(400).json({ error: 'Dados de catálogo inválidos.' });
+      return;
+    }
+    const payload = {
+      settings: body.settings,
+      categories: body.categories.slice(0, 80),
+      menuItems: body.menuItems.slice(0, 250),
+      neighborhoods: Array.isArray(body.neighborhoods) ? body.neighborhoods.slice(0, 200) : [],
+      updatedAtMs: Date.now(),
+    };
+    const jsonStr = JSON.stringify(payload);
+    try {
+      await put('roberts-grill/catalog-v1.json', jsonStr, {
+        access: 'public',
+        contentType: 'application/json',
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        token: blobToken,
+      });
+      res.json({ ok: true, updatedAtMs: payload.updatedAtMs });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (msg.includes('private')) {
+        try {
+          await put('roberts-grill/catalog-v1.json', jsonStr, {
+            access: 'private',
+            contentType: 'application/json',
+            addRandomSuffix: false,
+            allowOverwrite: true,
+            token: blobToken,
+          });
+          res.json({ ok: true, updatedAtMs: payload.updatedAtMs });
+          return;
+        } catch {
+          // fall through
+        }
+      }
+      res.status(500).json({ error: 'Falha ao salvar catálogo na nuvem.' });
+    }
+  });
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');

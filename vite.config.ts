@@ -116,6 +116,20 @@ export default defineConfig(() => {
                 },
               },
             },
+            {
+              urlPattern: /\/api\/media\?p=.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'roberts-grill-media-images',
+                expiration: {
+                  maxEntries: 120,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
           ],
         },
         devOptions: {
